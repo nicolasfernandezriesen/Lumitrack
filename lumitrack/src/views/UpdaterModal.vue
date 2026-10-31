@@ -81,9 +81,9 @@ async function startDownload() {
   if (busy.value) return;
   busy.value = true;
   try {
+    // Do not close/reset mode here: download completion races with
+    // updater:status (shouldShowInstallModal). sync() owns the install modal.
     await props.api.download();
-    closeOverlay();
-    mode.value = null;
   } catch (err) {
     console.error("Download update failed:", err);
   } finally {
@@ -107,6 +107,8 @@ function sync(state) {
   updaterState.value = state;
   if (state?.shouldShowInstallModal) {
     if (mode.value !== "install") {
+      // Download IPC may still be pending; unlock so countdown/install can run.
+      busy.value = false;
       mode.value = "install";
       openOverlay();
       startCountdown();

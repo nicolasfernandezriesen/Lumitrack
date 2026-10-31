@@ -333,15 +333,15 @@ function maybeApplyMockUpdate() {
   if (process.env.LUMITRACK_MOCK_UPDATE !== "1") return;
   if (state.status === "available" || state.status === "downloaded") return;
   applyAvailableUpdate({
-    version: "0.5.1",
+    version: "0.5.2",
     releaseNotes: [
-      "<h2>Lumitrack v0.5.1</h2>",
-      "<p>Playlist con canciones relacionadas y controles anterior/siguiente.</p>",
+      "<h2>Lumitrack v0.5.2</h2>",
+      "<p>Corrección del flujo de instalación tras descargar una actualización.</p>",
       "<h3>Cambios</h3>",
       "<ul>",
+      "<li><strong>Actualización automática:</strong> el modal de instalación vuelve a reiniciar la app tras la descarga.</li>",
       "<li><strong>Playlist:</strong> reproducción continua con tracks relacionados.</li>",
       "<li><strong>Portadas peek:</strong> anterior arriba y siguiente abajo detrás de la actual.</li>",
-      "<li><strong>Caché dual:</strong> URLs de ventana de playlist y audio con prefetch.</li>",
       "<li><strong>Versión:</strong> empaquetado y etiqueta beta de la UI.</li>",
       "</ul>",
     ].join("\n"),

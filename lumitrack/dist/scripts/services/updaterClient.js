@@ -6,12 +6,16 @@
 function createBrowserMockApi() {
   let state = {
     status: "available",
-    version: "0.5.1",
+    version: "0.5.2",
     currentVersion: "0.5.1",
     progress: null,
     error: null,
     releaseNotes: null,
     highlights: [
+      {
+        title: "Actualización automática",
+        body: "Tras aceptar y descargar, el modal de instalación reinicia la app sin tener que cerrarla a mano.",
+      },
       {
         title: "Playlist",
         body: "Reproducción continua con canciones relacionadas y botones anterior/siguiente.",
@@ -21,12 +25,8 @@ function createBrowserMockApi() {
         body: "Vista parcial de la canción anterior y la siguiente detrás de la portada actual.",
       },
       {
-        title: "Caché dual",
-        body: "URLs de la ventana de playlist y audio en RAM con prefetch de la siguiente pista.",
-      },
-      {
         title: "Versión",
-        body: "0.5.1 en empaquetado y etiqueta beta de la UI.",
+        body: "0.5.2 en empaquetado y etiqueta beta de la UI.",
       },
     ],
     changelogUrl: "https://github.com/nicolasfernandezriesen/Lumitrack/releases",
