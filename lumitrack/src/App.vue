@@ -543,7 +543,7 @@ onUnmounted(() => {
   <div id="loading-indicator" :class="{ active: loading }">
     <span class="spinner"></span><span>Cargando audio…</span>
   </div>
-  <div id="status">Beta V.0.5.2</div>
+  <div id="status">Beta V.0.6.0</div>
 
   <UpdaterModal v-if="updaterApi" :api="updaterApi" />
 </template>

@@ -6,8 +6,8 @@
 function createBrowserMockApi() {
   let state = {
     status: "available",
-    version: "0.5.2",
-    currentVersion: "0.5.1",
+    version: "0.6.0",
+    currentVersion: "0.5.2",
     progress: null,
     error: null,
     releaseNotes: null,
@@ -26,7 +26,7 @@ function createBrowserMockApi() {
       },
       {
         title: "Versión",
-        body: "0.5.2 en empaquetado y etiqueta beta de la UI.",
+        body: "0.6.0 en empaquetado y etiqueta beta de la UI.",
       },
     ],
     changelogUrl: "https://github.com/nicolasfernandezriesen/Lumitrack/releases",

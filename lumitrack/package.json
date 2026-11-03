@@ -1,6 +1,6 @@
 {
   "name": "lumitrack",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Visualizador de audio en barras de luz con búsqueda por YouTube. Uso personal, no comercial.",
   "author": "Lumitrack",
   "type": "module",
