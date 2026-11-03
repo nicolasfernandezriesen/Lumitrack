@@ -4,6 +4,9 @@ node_modules/
 # Binarios que la app descarga en desarrollo (yt-dlp, ffmpeg)
 lumitrack/bin/
 
+# Base SQLite local en modo navegador (sin Electron)
+lumitrack/data/
+
 # Salida del instalador. Se buildea y se publica por GitHub Release.
 installer/dist/
 *.exe
