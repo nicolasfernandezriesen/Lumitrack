@@ -57,9 +57,12 @@ confirmación del usuario antes de descargarla e instalarla.
 
 yt-dlp y ffmpeg van dentro del instalador y, al primer arranque, se copian
 a `%APPDATA%\Lumitrack\bin`. Esa carpeta es la `userData` de Electron
-(AppData\Roaming\Lumitrack): binarios, caché de la ventana y, cuando
-existan, configuración y bases de datos locales. Program Files no se
-puede actualizar sin administrador, así que lo del usuario no va ahí.
+(AppData\Roaming\Lumitrack): binarios, caché de la ventana y la base de
+datos SQLite local en `data\lumitrack.db` (hoy guarda la configuración,
+como "Mostrar FPS"; se creará con migraciones versionadas en
+`lumitrack/server/db/migrations`). Program Files no se puede actualizar
+sin administrador, así que lo del usuario no va ahí. Sin Electron
+(`npm start`) la base queda en `lumitrack/data/`.
 Al iniciar, Lumitrack también comprueba en GitHub si hay una versión más
 nueva de yt-dlp y actualiza el binario local automáticamente. Si no hay
 conexión o falla esa actualización, conserva el binario instalado y

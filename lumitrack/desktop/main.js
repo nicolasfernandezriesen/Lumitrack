@@ -13,6 +13,7 @@ const PRELOAD = path.join(__dirname, "preload.cjs");
 
 let server = null;
 let abortAllStreams = () => {};
+let closeDb = () => {};
 let mainWindow = null;
 
 if (!app.requestSingleInstanceLock()) {
@@ -23,6 +24,11 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", () => {
     abortAllStreams();
     server?.close();
+    try {
+      closeDb();
+    } catch (err) {
+      console.error(err);
+    }
   });
   app.whenReady().then(boot).catch((err) => {
     console.error(err);
@@ -39,6 +45,10 @@ async function boot() {
   process.env.LUMITRACK_BIN_DIR = binaries;
   if (app.isPackaged) process.env.LUMITRACK_SKIP_NPM = "1";
   seedBundledBinaries(binaries);
+
+  // Base SQLite local: vive en userData, que el desinstalador solo borra si
+  // el usuario no marca "Mantener mi información personal".
+  process.env.LUMITRACK_DATA_DIR = path.join(app.getPath("userData"), "data");
 
   const splash = createSplash();
   const splashApi = bindSplash(splash);
@@ -62,6 +72,7 @@ async function boot() {
 
     const streamService = await import("../server/services/streamService.js");
     abortAllStreams = streamService.abortAllStreams;
+    closeDb = (await import("../server/db/connection.js")).closeDb;
 
     splashApi.setStatus("Abriendo");
     splashApi.setProgressStage(70);

@@ -27,7 +27,7 @@
     "ytmusic-api": "^5.3.1"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "license": "MIT",
   "devDependencies": {

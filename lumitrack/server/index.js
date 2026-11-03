@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import searchRoutes from "./routes/searchRoutes.js";
 import streamRoutes from "./routes/streamRoutes.js";
+import settingsRoutes from "./routes/settingsRoutes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOST = "127.0.0.1";
@@ -14,6 +15,7 @@ app.use(express.json({ limit: "32kb" }));
 app.use(express.static(publicDir()));
 app.use("/api", searchRoutes);
 app.use("/api", streamRoutes);
+app.use("/api", settingsRoutes);
 
 /** Build de Vite (dist/), también si electron-builder la desempaqueta fuera del asar. */
 function publicDir() {

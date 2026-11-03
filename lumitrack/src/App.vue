@@ -16,6 +16,7 @@ import UpdaterModal from "./views/UpdaterModal.vue";
 import { usePlayback } from "./composables/usePlayback.js";
 import { useUiShell } from "./composables/useUiShell.js";
 import { getUpdaterApi } from "./services/updaterClient.js";
+import { fetchSettings, saveSetting } from "./services/settingsApi.js";
 import {
   fetchAlbum,
   fetchArtist,
@@ -295,6 +296,32 @@ watch(showFps, (enabled) => {
   }
 });
 
+let fpsToggledByUser = false;
+
+/** Aplica el cambio al instante y lo persiste; revierte si el guardado falla. */
+async function toggleFps(enabled) {
+  const previous = showFps.value;
+  fpsToggledByUser = true;
+  showFps.value = enabled;
+  try {
+    await saveSetting("showFps", enabled);
+  } catch (err) {
+    console.error(err);
+    showFps.value = previous;
+  }
+}
+
+async function loadSettings() {
+  try {
+    const settings = await fetchSettings();
+    if (!fpsToggledByUser && typeof settings.showFps === "boolean") {
+      showFps.value = settings.showFps;
+    }
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 let touchStartY = null;
 let touchStartTarget = null;
 
@@ -357,6 +384,7 @@ function onTouchEnd(event) {
 }
 
 onMounted(() => {
+  loadSettings();
   window.addEventListener("wheel", onWheel, { passive: true });
   window.addEventListener("touchstart", onTouchStart, { passive: true });
   window.addEventListener("touchend", onTouchEnd, { passive: true });
@@ -468,7 +496,7 @@ onUnmounted(() => {
   <SettingsPanel
     :open="settingsOpen"
     :show-fps="showFps"
-    @toggle-fps="showFps = $event"
+    @toggle-fps="toggleFps"
   />
 
   <div v-if="showFps" id="fps-counter" aria-label="Fotogramas por segundo">

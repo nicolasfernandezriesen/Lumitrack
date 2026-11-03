@@ -37,10 +37,10 @@ a `%APPDATA%\Lumitrack\bin` la primera vez que se abre: son archivos de
 usuario, y Program Files no se puede escribir sin administrador.
 
 Esa carpeta (`%APPDATA%\Lumitrack`, AppData\Roaming) es la `userData`
-de Electron. Ahí van los binarios, la caché de la ventana y, más
-adelante, la configuración y las bases de datos locales. No van en
-Program Files: esa ruta no es del usuario y no se puede escribir sin
-administrador.
+de Electron. Ahí van los binarios, la caché de la ventana y la base de
+datos SQLite local (`%APPDATA%\Lumitrack\data\lumitrack.db`, con la
+configuración de la app). No van en Program Files: esa ruta no es del
+usuario y no se puede escribir sin administrador.
 
 Al desinstalar, esa carpeta se borra completa. El asistente muestra
 antes la opción "Mantener mi información personal", desmarcada. Si se
