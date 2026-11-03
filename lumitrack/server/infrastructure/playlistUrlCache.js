@@ -1,9 +1,5 @@
-// URLs directas para las 2 canciones recientes, la actual y hasta 20 próximas.
-// Separada de la caché general de búsqueda para no mezclar prioridades.
-
-const MAX_HISTORY = 2;
-const MAX_UPCOMING = 20;
-const MAX_ENTRIES = MAX_HISTORY + MAX_UPCOMING + 1; // + canción actual
+// URLs directas para historial + actual + próximas (límites desde settings).
+import { getLimits } from "../services/performanceLimits.js";
 
 /** @type {Map<string, { url: string, contentType: string, expiresAt: number }>} */
 const entries = new Map();
@@ -14,6 +10,18 @@ let currentVideoId = null;
 let historyIds = [];
 /** @type {string[]} */
 let upcomingIds = [];
+
+function historyLimit() {
+  return getLimits().urlWindowHistory;
+}
+
+function upcomingLimit() {
+  return getLimits().urlWindowUpcoming;
+}
+
+function maxEntries() {
+  return historyLimit() + upcomingLimit() + 1;
+}
 
 export function get(videoId) {
   const entry = entries.get(videoId);
@@ -53,12 +61,12 @@ export function setWindow({
   upcoming = [],
 } = {}) {
   currentVideoId = current || null;
-  historyIds = unique(history).slice(0, MAX_HISTORY);
-  upcomingIds = unique(upcoming).slice(0, MAX_UPCOMING);
+  historyIds = unique(history).slice(0, historyLimit());
+  upcomingIds = unique(upcoming).slice(0, upcomingLimit());
   pruneToWindow();
 }
 
-/** Ids de la ventana actual (actual + historial de audio + hasta 20 próximas). */
+/** Ids de la ventana actual (actual + historial + próximas). */
 export function windowIds() {
   const ids = [];
   if (currentVideoId) ids.push(currentVideoId);
@@ -68,17 +76,23 @@ export function windowIds() {
   for (const id of upcomingIds) {
     if (!ids.includes(id)) ids.push(id);
   }
-  return ids.slice(0, MAX_ENTRIES);
+  return ids.slice(0, maxEntries());
 }
 
 export function size() {
   return entries.size;
 }
 
+/** Reaplica recorte cuando cambian los límites. */
+export function applyLimits() {
+  historyIds = historyIds.slice(0, historyLimit());
+  upcomingIds = upcomingIds.slice(0, upcomingLimit());
+  pruneToWindow();
+}
+
 function pruneToWindow() {
   const keep = new Set(windowIds());
   if (keep.size === 0) {
-    // Sin ventana activa no evictamos por playlist; limpia solo expirados.
     for (const [id, entry] of entries) {
       if (Date.now() >= entry.expiresAt) entries.delete(id);
     }
@@ -91,11 +105,10 @@ function pruneToWindow() {
     }
   }
 
-  // Si aún sobran (race), recorta por orden de inserción.
-  while (entries.size > MAX_ENTRIES) {
+  const limit = maxEntries();
+  while (entries.size > limit) {
     const oldest = entries.keys().next().value;
     if (!oldest || keep.has(oldest)) {
-      // Evita bucle infinito: borra el primero no prioritario.
       let removed = false;
       for (const id of entries.keys()) {
         if (!keep.has(id)) {

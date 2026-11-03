@@ -58,9 +58,10 @@ confirmación del usuario antes de descargarla e instalarla.
 yt-dlp y ffmpeg van dentro del instalador y, al primer arranque, se copian
 a `%APPDATA%\Lumitrack\bin`. Esa carpeta es la `userData` de Electron
 (AppData\Roaming\Lumitrack): binarios, caché de la ventana y la base de
-datos SQLite local en `data\lumitrack.db` (hoy guarda la configuración,
-como "Mostrar FPS"; se creará con migraciones versionadas en
-`lumitrack/server/db/migrations`). Program Files no se puede actualizar
+datos SQLite local en `data\lumitrack.db` (guarda la configuración:
+"Mostrar FPS", perfil de rendimiento y ajustes individuales; el catálogo
+vive en `SETTINGS_SCHEMA` y no hace falta migración al sumar una clave —
+ver [Perfiles de rendimiento](#perfiles-de-rendimiento)). Program Files no se puede actualizar
 sin administrador, así que lo del usuario no va ahí. Sin Electron
 (`npm start`) la base queda en `lumitrack/data/`.
 Al iniciar, Lumitrack también comprueba en GitHub si hay una versión más
@@ -163,10 +164,10 @@ nada de Express.
   librería no entrega una duración agregada; Lumitrack suma las duraciones
   individuales y muestra el total solo si todas están disponibles.
 - **URLs de audio:** `directUrlService.js` resuelve las URLs del CDN
-  mediante yt-dlp y limita a dos las resoluciones simultáneas. Las URLs
-  vencen, así que la caché solo evita volver a resolverlas mientras
-  sigan vigentes. Al sincronizar la playlist, la canción actual y la
-  primera próxima se priorizan sobre las demás pistas pendientes.
+  mediante yt-dlp. La concurrencia (`urlConcurrency`) sale del perfil de
+  rendimiento. Las URLs vencen, así que la caché solo evita volver a
+  resolverlas mientras sigan vigentes. Al sincronizar la playlist, la
+  canción actual y las próximas prioritarias se anteponen en la cola.
 - **Streaming y caché de audio:** `GET /api/stream/:videoId` sirve
   primero el audio completo que ya esté en RAM. Si no está cacheado,
   reenvía el audio del CDN a medida que llega; si aún no hay una URL
@@ -176,19 +177,16 @@ nada de Express.
   permite buscar posiciones de la pista sin volver a descargarla. El
   frontend consulta el estado con `GET /api/cached/:videoId` y puede
   esperar a que termine una descarga con `GET /api/cached/:videoId/wait`.
-- **Prefetch de audio:** cuando hay una pista siguiente, el servidor la
-  descarga en segundo plano para dejarla lista en RAM. Puede empezar
-  cuando ya se recibieron 256 KiB de la pista actual; si la actual ya
-  estaba cacheada, puede empezar enseguida. Si cambia la siguiente, se
-  cancela el prefetch anterior. Al reproducirla se reutiliza la descarga
-  o la caché existente en vez de iniciar una segunda.
-- **Cachés en RAM:** `audioCache.js` mantiene la pista actual, hasta dos
-  pistas del historial reciente y una siguiente prefetched; se descartan
-  las entradas que salen de esa ventana. `playlistUrlCache.js` conserva
-  las URLs vigentes de la actual, hasta dos pistas del historial y
-  hasta veinte próximas. Ambas viven solo mientras corre el proceso: no
-  persisten en disco y se vacían al cerrar la app. La caché general de
-  URLs resueltas tiene un límite separado de 24 entradas.
+- **Prefetch de audio:** el servidor precarga en serie las próximas
+  pistas según `audioCachePrefetch`. Con `earlyPrefetch` puede empezar
+  tras ~256 KiB de la actual; en perfil bajo espera a que la actual
+  esté completa en caché. Si cambia la ventana de playlist, cancela
+  los prefetch que ya no aplican.
+- **Cachés en RAM:** tamaños según el perfil (`audioCacheHistory`,
+  `urlWindowHistory` / `urlWindowUpcoming`, etc.). Viven solo mientras
+  corre el proceso: no persisten en disco y se vacían al cerrar la app.
+  La caché general de URLs resueltas (`streamUrlCache`) tiene un límite
+  separado de 24 entradas.
 - **Binarios:** `infrastructure/binaries.js` busca primero yt-dlp y
   ffmpeg en la carpeta de binarios (en desarrollo `lumitrack/bin/`; en
   la app instalada `%APPDATA%\Lumitrack\bin`) y, si no están, cae al
@@ -228,27 +226,22 @@ emiten eventos. El build queda en `dist/` y Express lo sirve.
   y comienza la reproducción desde esa posición con las demás canciones
   disponibles en la playlist. Se pueden cerrar con el botón, clic fuera del
   contenido o la tecla Escape.
-- **Playlist:** `playlist.js` gestiona la canción actual, hasta diez
-  canciones escuchadas y una cola de hasta veinte próximas. Al elegir
-  una pista para reproducir, la playlist pide canciones relacionadas a
-  `GET /api/related/:videoId`; el servidor consulta el "Up next" de
-  YouTube Music, excluye canciones que ya están en la playlist y, si no
-  alcanza, prueba una búsqueda por artista y título. Las relacionadas
-  se agregan a la cola automáticamente. Desde los resultados se puede
-  elegir **Reproducir a continuación**, que pone esa pista al principio
-  de la cola sin quitar las demás; desde la playlist se puede reproducir
-  una pista o quitarla del historial o de la cola.
+- **Playlist:** `playlist.js` gestiona la canción actual, el historial y
+  la cola de próximas según `queueHistory` / `queueUpcoming` del perfil.
+  Al elegir una pista, pide relacionadas a `GET /api/related/:videoId`;
+  el servidor consulta el "Up next" de YouTube Music, excluye canciones
+  que ya están en la playlist y, si no alcanza, prueba una búsqueda por
+  artista y título. Desde los resultados se puede elegir **Reproducir a
+  continuación**; desde la playlist se puede reproducir o quitar pistas.
 - **Navegación de playlist:** el botón anterior reinicia la pista si ya
   pasaron más de diez segundos; al comienzo, retrocede al historial. El
   botón siguiente y el fin de la pista avanzan por la cola. Si la cola
   está vacía, intenta cargar relacionadas antes de detenerse. La ventana
-  de playlist se sincroniza con el backend mediante
-  `POST /api/playlist/window` para mantener precargadas las URLs y el
-  audio de la siguiente pista.
-- **Reposición de playlist:** al avanzar a la siguiente canción o quitar
-  una de las próximas, solicita relacionadas para reponer la cola hasta
-  veinte. La reposición excluye la canción quitada para que no reaparezca
-  inmediatamente.
+  se sincroniza con `POST /api/playlist/window` para precargar URLs y
+  audio según el perfil.
+- **Reposición de playlist:** al avanzar o quitar una próxima, solicita
+  relacionadas hasta el límite de cola. La reposición excluye la canción
+  quitada para que no reaparezca de inmediato.
 - **Volumen:** `volumeControl.js` abre un control de nivel y silencio.
   `audioEngine.setVolume` aplica el valor; con el audio silenciado, las
   barras quedan en un mínimo.
@@ -258,6 +251,58 @@ emiten eventos. El build queda en `dist/` y Express lo sirve.
 - **Color dinámico:** `colorExtractor.js` muestrea los píxeles de la
   portada en un canvas oculto y calcula un color dominante; `main.js` se
   lo pasa a `visualizer.applyPalette()`, que actualiza las variables CSS.
+
+## Perfiles de rendimiento
+
+El perfil es un **preset de ajustes individuales**. Elegir Alto / Medio /
+Bajo escribe todos sus valores juntos; cada ajuste vive en la DB y se
+puede cambiar por separado. Si se modifica un ajuste suelto del preset,
+`perfProfile` pasa a `"personalizado"`. En Configuración, los perfiles son
+tres botones (Alto / Medio / Bajo) y debajo están **Mostrar FPS**,
+**Bloquear FPS** (`fpsCap`: 15 / 20 / 30 / 60 / sin límite = `0`) y
+**Cantidad de barras** (`barCount`: 60 / 80 / 100); cada cambio se ve en
+vivo y se guarda en la DB. Elegir un perfil pisa esos ajustes sueltos.
+
+Fuente única de verdad de los presets:
+`lumitrack/server/services/performancePresets.js`. El front los pide con
+`GET /api/settings/presets` (no duplica la tabla). Aplicar un perfil:
+`POST /api/settings/profile` con `{ "profile": "alto"|"medio"|"bajo" }`.
+
+| ajuste | alto | medio | bajo |
+|---|---|---|---|
+| fpsCap | 30 | 20 | 15 |
+| barCount | 100 | 80 | 60 |
+| fftSize | 4096 | 2048 | 1024 |
+| analyserSmoothing | 0.75 | 0.65 | 0.5 |
+| visualFx (`full`/`reduced`/`minimal`) | full | reduced | minimal |
+| queueHistory (cliente) | 15 | 10 | 4 |
+| queueUpcoming (cliente) | 30 | 20 | 10 |
+| audioCacheHistory | 4 | 2 | 1 |
+| audioCachePrefetch | 2 | 1 | 1 |
+| earlyPrefetch | true | true | false |
+| urlWindowHistory | 4 | 2 | 1 |
+| urlWindowUpcoming | 20 | 20 | 6 |
+| urlConcurrency | 3 | 2 | 1 |
+| sectionCacheMb | 128 | 64 | 16 |
+| sectionCacheEntries | 5 | 3 | 1 |
+
+**Persistencia:** tabla SQLite `settings(key, value JSON, updated_at)`.
+Además de las claves de la tabla, se guardan `perfProfile`
+(`alto`/`medio`/`bajo`/`personalizado`) y `perfProfileSource`
+(`default`/`auto`/`user`). En el primer arranque de escritorio (Electron),
+si aún no hay `perfProfileSource` guardado, se recomienda un perfil según
+RAM / hilos / GPU (`perfProfileSource = "auto"`). Si la detección falla,
+queda `alto` con source `"default"`. Reabrir con DB existente no vuelve a
+detectar. En modo navegador (`npm start`) no hay detección: queda alto.
+
+**Agregar un ajuste nuevo al preset:**
+
+1. Entrada en `SETTINGS_SCHEMA` (`server/services/settingsService.js`) con
+   `type`, `default` y, si aplica, `oneOf` o `min`/`max`.
+2. Valor en **cada** preset de `performancePresets.js` (alto / medio / bajo).
+3. Consumirlo donde corresponda (front y/o `getLimits()` en el backend).
+
+No hace falta migración de DB: las claves nuevas aparecen al leerse.
 
 ## Problemas comunes
 

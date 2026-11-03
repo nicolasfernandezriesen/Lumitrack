@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from "vue";
+import { onMounted, watch, ref } from "vue";
 import "../styles/views/visualizer.css";
 
 const props = defineProps({
@@ -10,7 +10,7 @@ const barsWrapEl = ref(null);
 /** @type {HTMLElement[]} */
 let bars = [];
 
-onMounted(() => {
+function buildBars() {
   const wrap = barsWrapEl.value;
   if (!wrap) return;
   wrap.replaceChildren();
@@ -21,10 +21,14 @@ onMounted(() => {
     wrap.appendChild(bar);
     bars.push(bar);
   }
-});
+}
+
+onMounted(buildBars);
+watch(() => props.barCount, buildBars);
 
 function setLevels(levels) {
-  for (let i = 0; i < bars.length; i++) {
+  const n = Math.min(bars.length, levels.length);
+  for (let i = 0; i < n; i++) {
     bars[i].style.height = levels[i] + "%";
   }
 }

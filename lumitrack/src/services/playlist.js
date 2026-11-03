@@ -1,7 +1,5 @@
 import { fetchRelatedTracks, syncPlaylistWindow } from "./searchApi.js";
 
-const MAX_HISTORY = 10;
-const MAX_UPCOMING = 20;
 const WINDOW_SYNC_DEBOUNCE_MS = 180;
 
 function trackIdentity(track) {
@@ -12,9 +10,18 @@ function isSameTrack(left, right) {
   return trackIdentity(left) === trackIdentity(right);
 }
 
+function withSource(track, source) {
+  if (!track?.videoId) return track;
+  return {
+    ...track,
+    source: track.source || source,
+  };
+}
+
 /**
  * Estado de playlist en el cliente: historial + cola de similares.
- * Más adelante el ranking puede venir de SQLite; hoy usa /api/related.
+ * Fase B: anti-repetición por sesión (se reinicia al refrescar la playlist)
+ * + ranking local en /api/related.
  */
 export function createPlaylistController() {
   let current = null;
@@ -22,14 +29,40 @@ export function createPlaylistController() {
   let history = [];
   /** @type {object[]} */
   let upcoming = [];
+  let maxHistory = 15;
+  let maxUpcoming = 30;
   const playlistTrackIds = new Set();
   const playlistUpcomingCounts = new Map();
   const removedUpcomingIds = new Set();
+  /** videoIds escuchados/vistos en la sesión actual de playlist. */
+  const sessionPlayedIds = new Set();
   let refillToken = 0;
   let syncTimer = null;
   let syncToken = 0;
   /** @type {((snapshot: object) => void) | null} */
   let onChange = null;
+
+  function rememberPlayed(track) {
+    if (track?.videoId) sessionPlayedIds.add(track.videoId);
+  }
+
+  function resetSessionPenalty() {
+    sessionPlayedIds.clear();
+  }
+
+  /** Recorta historial/cola al bajar los límites y emite snapshot. */
+  function setLimits({ history: historyLimit, upcoming: upcomingLimit } = {}) {
+    if (Number.isFinite(historyLimit)) maxHistory = Math.max(0, historyLimit);
+    if (Number.isFinite(upcomingLimit)) maxUpcoming = Math.max(1, upcomingLimit);
+    const historyTrimmed = history.length > maxHistory;
+    const upcomingTrimmed = upcoming.length > maxUpcoming;
+    if (historyTrimmed) history = history.slice(0, maxHistory);
+    if (upcomingTrimmed) {
+      upcoming = upcoming.slice(0, maxUpcoming);
+      refreshPlaylistUpcoming();
+    }
+    if (historyTrimmed || upcomingTrimmed) emit();
+  }
 
   function snapshot() {
     return {
@@ -79,10 +112,12 @@ export function createPlaylistController() {
   async function pushWindow() {
     if (!current) return;
     const token = ++syncToken;
+    // Historial y próximas completas dentro de los límites locales;
+    // el servidor recorta según sus propios ajustes.
     const payload = {
       current: current.videoId,
-      history: history.slice(0, 2).map((t) => t.videoId),
-      upcoming: upcoming.slice(0, 20).map((t) => t.videoId),
+      history: history.map((t) => t.videoId),
+      upcoming: upcoming.map((t) => t.videoId),
     };
     try {
       await syncPlaylistWindow(payload);
@@ -93,12 +128,17 @@ export function createPlaylistController() {
   }
 
   function excludeIds() {
-    const ids = [];
-    if (current) ids.push(current.videoId);
-    for (const t of history) ids.push(t.videoId);
-    for (const t of upcoming) ids.push(t.videoId);
-    for (const id of removedUpcomingIds) ids.push(id);
-    return ids;
+    const ids = new Set();
+    if (current?.videoId) ids.add(current.videoId);
+    for (const t of history) {
+      if (t?.videoId) ids.add(t.videoId);
+    }
+    for (const t of upcoming) {
+      if (t?.videoId) ids.add(t.videoId);
+    }
+    for (const id of removedUpcomingIds) ids.add(id);
+    for (const id of sessionPlayedIds) ids.add(id);
+    return [...ids];
   }
 
   async function refillUpcoming(seedTrack) {
@@ -108,7 +148,11 @@ export function createPlaylistController() {
     if (!seed?.videoId) return;
 
     try {
-      const related = await fetchRelatedTracks(seed.videoId, excludeIds());
+      const related = await fetchRelatedTracks(seed.videoId, excludeIds(), {
+        artist: seed.artist,
+        artistId: seed.artistId,
+        genre: seed.genre,
+      });
       if (token !== refillToken) return;
 
       const seen = new Set(excludeIds());
@@ -116,12 +160,12 @@ export function createPlaylistController() {
       for (const track of related) {
         if (!track?.videoId || seen.has(track.videoId)) continue;
         seen.add(track.videoId);
-        additions.push(track);
-        if (upcoming.length + additions.length >= MAX_UPCOMING) break;
+        additions.push(withSource(track, track.source || "recommender"));
+        if (upcoming.length + additions.length >= maxUpcoming) break;
       }
 
       if (additions.length) {
-        upcoming = [...upcoming, ...additions].slice(0, MAX_UPCOMING);
+        upcoming = [...upcoming, ...additions].slice(0, maxUpcoming);
         refreshPlaylistUpcoming();
         emit();
       }
@@ -133,17 +177,20 @@ export function createPlaylistController() {
   /** Arranca (o reinicia) la playlist al elegir una canción desde la búsqueda. */
   async function playFromSelection(track) {
     if (!track?.videoId) return snapshot();
+    const selected = withSource(track, track.source || "manual");
 
     const historyIndex = history.findIndex(
-      (queued) => isSameTrack(queued, track),
+      (queued) => isSameTrack(queued, selected),
     );
     const upcomingIndex = upcoming.findIndex(
-      (queued) => isSameTrack(queued, track),
+      (queued) => isSameTrack(queued, selected),
     );
     if (historyIndex >= 0 || upcomingIndex >= 0) {
-      removedUpcomingIds.delete(track.videoId);
+      removedUpcomingIds.delete(selected.videoId);
     } else {
+      // Nueva sesión de escucha → reinicia anti-repetición.
       removedUpcomingIds.clear();
+      resetSessionPenalty();
     }
 
     if (historyIndex >= 0) {
@@ -154,39 +201,42 @@ export function createPlaylistController() {
         ...newerHistory,
         ...upcoming.filter((queued) => !queuedIds.has(trackIdentity(queued))),
       ];
-      current = track;
+      current = selected;
+      rememberPlayed(selected);
       refreshPlaylistUpcoming();
       refillToken += 1;
       emit({ urgent: true });
-      await refillUpcoming(track);
+      await refillUpcoming(selected);
       return snapshot();
     }
 
     const remainingUpcoming =
       upcomingIndex >= 0
-        ? upcoming.filter((queued) => !isSameTrack(queued, track))
+        ? upcoming.filter((queued) => !isSameTrack(queued, selected))
         : [];
 
     if (
       historyIndex < 0 &&
       upcomingIndex < 0 &&
-      !playlistTrackIds.has(track.videoId)
+      !playlistTrackIds.has(selected.videoId)
     ) {
       playlistTrackIds.clear();
     }
-    if (current && current.videoId !== track.videoId) {
+    if (current && current.videoId !== selected.videoId) {
+      rememberPlayed(current);
       history = [
         current,
         ...history.filter((t) => !isSameTrack(t, current)),
-      ].slice(0, MAX_HISTORY);
+      ].slice(0, maxHistory);
     }
 
     upcoming = remainingUpcoming;
-    history = history.filter((queued) => !isSameTrack(queued, track));
-    current = track;
+    history = history.filter((queued) => !isSameTrack(queued, selected));
+    current = selected;
+    rememberPlayed(selected);
     refreshPlaylistUpcoming();
     emit({ urgent: true });
-    await refillUpcoming(track);
+    await refillUpcoming(selected);
     return snapshot();
   }
 
@@ -200,20 +250,27 @@ export function createPlaylistController() {
       .slice(startIndex)
       .map((track, index) => {
         if (!track?.videoId) return null;
-        return {
-          ...track,
-          playlistEntryId:
-            track.playlistEntryId ||
-            `${startIndex + index}:${track.videoId}`,
-        };
+        return withSource(
+          {
+            ...track,
+            playlistEntryId:
+              track.playlistEntryId ||
+              `${startIndex + index}:${track.videoId}`,
+          },
+          "playlist",
+        );
       })
       .filter(Boolean);
     const selected = playlistTracks[0];
     if (!selected) return snapshot();
 
     playlistTrackIds.clear();
+    resetSessionPenalty();
     for (const track of playlistTracks) {
-      if (track?.videoId) playlistTrackIds.add(track.videoId);
+      if (track?.videoId) {
+        playlistTrackIds.add(track.videoId);
+        sessionPlayedIds.add(track.videoId);
+      }
     }
     current = selected;
     history = [];
@@ -231,20 +288,31 @@ export function createPlaylistController() {
     if (!current) return playFromSelection(track);
     if (current.videoId === track.videoId) return snapshot();
 
-    removedUpcomingIds.delete(track.videoId);
+    const queued = withSource(track, "play_next");
+    removedUpcomingIds.delete(queued.videoId);
     refillToken += 1;
     upcoming = [
-      track,
-      ...upcoming.filter((queued) => !isSameTrack(queued, track)),
+      queued,
+      ...upcoming.filter((item) => !isSameTrack(item, queued)),
     ];
     refreshPlaylistUpcoming();
     emit({ urgent: true });
-    if (upcoming.length < MAX_UPCOMING) void refillUpcoming(current);
+    if (upcoming.length < maxUpcoming) void refillUpcoming(current);
     return snapshot();
   }
 
+  /**
+   * Quita una pista de historial/cola.
+   * @returns {{ snapshot: object, removedTrack: object | null, removedFromUpcoming: boolean }}
+   */
   function removeTrack(videoId) {
-    if (!videoId) return snapshot();
+    if (!videoId) {
+      return { snapshot: snapshot(), removedTrack: null, removedFromUpcoming: false };
+    }
+    const removedTrack =
+      upcoming.find((track) => track.videoId === videoId) ||
+      history.find((track) => track.videoId === videoId) ||
+      null;
     const remainingUpcoming = upcoming.filter(
       (track) => track.videoId !== videoId,
     );
@@ -255,13 +323,13 @@ export function createPlaylistController() {
       remainingUpcoming.length === upcoming.length &&
       remainingHistory.length === history.length
     ) {
-      return snapshot();
+      return { snapshot: snapshot(), removedTrack: null, removedFromUpcoming: false };
     }
     const removedFromUpcoming = remainingUpcoming.length !== upcoming.length;
     if (removedFromUpcoming) {
       removedUpcomingIds.delete(videoId);
       removedUpcomingIds.add(videoId);
-      if (removedUpcomingIds.size > MAX_UPCOMING) {
+      if (removedUpcomingIds.size > maxUpcoming) {
         removedUpcomingIds.delete(removedUpcomingIds.values().next().value);
       }
       refillToken += 1;
@@ -271,7 +339,11 @@ export function createPlaylistController() {
     refreshPlaylistUpcoming();
     emit();
     if (removedFromUpcoming && current) void refillUpcoming(current);
-    return snapshot();
+    return {
+      snapshot: snapshot(),
+      removedTrack,
+      removedFromUpcoming,
+    };
   }
 
   function peekNext() {
@@ -285,6 +357,7 @@ export function createPlaylistController() {
   /** Avanza a la siguiente; rellena la cola si hace falta. */
   async function goNext() {
     if (!current) return null;
+    rememberPlayed(current);
     const next = upcoming.shift() || null;
     if (!next) {
       await refillUpcoming(current);
@@ -293,8 +366,9 @@ export function createPlaylistController() {
       history = [
         current,
         ...history.filter((t) => !isSameTrack(t, current)),
-      ].slice(0, MAX_HISTORY);
+      ].slice(0, maxHistory);
       current = retry;
+      rememberPlayed(current);
       emit({ urgent: true });
       void refillUpcoming(current);
       return current;
@@ -304,8 +378,9 @@ export function createPlaylistController() {
     history = [
       current,
       ...history.filter((t) => !isSameTrack(t, current)),
-    ].slice(0, MAX_HISTORY);
+    ].slice(0, maxHistory);
     current = next;
+    rememberPlayed(current);
     emit({ urgent: true });
     void refillUpcoming(current);
     return current;
@@ -315,15 +390,17 @@ export function createPlaylistController() {
   function goPrevious() {
     if (!history.length || !current) return null;
     refillToken += 1;
+    rememberPlayed(current);
     const prev = history.shift();
     upcoming = [
       current,
       ...upcoming.filter((t) => !isSameTrack(t, current)),
     ];
     current = prev;
+    rememberPlayed(current);
     refreshPlaylistUpcoming();
     emit({ urgent: true });
-    if (upcoming.length < MAX_UPCOMING) void refillUpcoming(current);
+    if (upcoming.length < maxUpcoming) void refillUpcoming(current);
     return current;
   }
 
@@ -343,5 +420,6 @@ export function createPlaylistController() {
     peekPrevious,
     snapshot,
     subscribe,
+    setLimits,
   };
 }

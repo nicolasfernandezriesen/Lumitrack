@@ -87,7 +87,7 @@ function handleContextMenuAction() {
   } else if (track.type === "album") {
     emit("album-detail", track);
   } else {
-    emit("track-play-next", track);
+    emit("track-play-next", { ...track, source: "play_next" });
   }
   closeContextMenu();
 }
@@ -243,7 +243,8 @@ defineExpose({ setStatus, panelEl });
               ? emit('artist-selected', track)
               : track.type === 'album'
                 ? emit('album-selected', track)
-                : canPlay(track) && emit('track-selected', track)
+                : canPlay(track) &&
+                  emit('track-selected', { ...track, source: 'search' })
         "
         @contextmenu="
           (track.type === 'playlist' ||

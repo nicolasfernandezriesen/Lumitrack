@@ -3,7 +3,7 @@
   top: 16px;
   right: 16px;
   z-index: 10;
-  width: min(280px, 82vw);
+  width: min(310px, 86vw);
   background: rgba(18, 18, 22, 0.72);
   backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -34,6 +34,115 @@
   gap: 16px;
 }
 
+#settings-panel .setting-row--spaced {
+  margin-top: 14px;
+}
+
+#settings-panel .setting-block--profile .setting-copy {
+  display: flex;
+  flex-direction: column;
+}
+
+#settings-panel .setting-block--profile {
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+#settings-panel .setting-badge {
+  display: inline-block;
+  margin-top: 4px;
+  color: var(--accent);
+  font-size: 0.68rem;
+  font-weight: 500;
+}
+
+#settings-panel .setting-badge--muted {
+  color: var(--fg-dim);
+}
+
+#settings-panel .profile-options {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+#settings-panel .profile-option {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 8px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+#settings-panel .profile-option:hover:not(:disabled),
+#settings-panel .profile-option:focus-visible {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  outline: none;
+}
+
+#settings-panel .profile-option.is-active {
+  border-color: var(--accent);
+  background: rgba(var(--glow), 0.16);
+}
+
+#settings-panel .profile-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+#settings-panel .setting-tooltip--wide {
+  width: 240px;
+}
+
+#settings-panel .setting-tooltip-line {
+  display: block;
+}
+
+#settings-panel .setting-tooltip-line + .setting-tooltip-line {
+  margin-top: 6px;
+}
+
+#settings-panel .setting-tooltip-line strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+#settings-panel .setting-select {
+  min-width: 92px;
+  padding: 5px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.78rem;
+  color-scheme: dark;
+  text-align: center;
+  text-align-last: center;
+  cursor: pointer;
+}
+
+#settings-panel .setting-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#settings-panel .setting-select option {
+  background: rgb(24, 24, 30);
+  color: var(--fg);
+  text-align: center;
+}
+
 #settings-panel .setting-copy {
   min-width: 0;
 }
@@ -49,6 +158,7 @@
   color: var(--fg);
   font-size: 0.82rem;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 #settings-panel .setting-help {
@@ -153,4 +263,11 @@
   font-variant-numeric: tabular-nums;
   line-height: 24px;
   pointer-events: none;
+}
+
+:root[data-fx="reduced"] #settings-panel.top-panel,
+:root[data-fx="minimal"] #settings-panel.top-panel {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: rgba(18, 18, 22, 0.9);
 }

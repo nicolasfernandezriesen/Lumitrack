@@ -44,10 +44,19 @@ export async function fetchArtist(artistId) {
   return data.artist;
 }
 
-/** Canciones similares para la playlist (radio / up-next). */
-export async function fetchRelatedTracks(videoId, excludeIds = []) {
+/**
+ * Canciones siguientes para la playlist.
+ * Fase B: el server reordena con memoria local; exclude = anti-repetición de sesión.
+ * @param {string} videoId
+ * @param {string[]} [excludeIds]
+ * @param {{ artist?: string, artistId?: string, genre?: string }} [seed]
+ */
+export async function fetchRelatedTracks(videoId, excludeIds = [], seed = {}) {
   const params = new URLSearchParams();
   if (excludeIds.length) params.set("exclude", excludeIds.join(","));
+  if (seed?.artist) params.set("artist", seed.artist);
+  if (seed?.artistId) params.set("artistId", seed.artistId);
+  if (seed?.genre) params.set("genre", seed.genre);
   const qs = params.toString();
   const res = await fetch(
     `/api/related/${encodeURIComponent(videoId)}${qs ? `?${qs}` : ""}`

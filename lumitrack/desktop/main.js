@@ -82,6 +82,10 @@ async function boot() {
     server = started.server;
     splashApi.setProgressStage(88);
 
+    // Tras LUMITRACK_DATA_DIR y antes de la ventana principal: solo si no hay
+    // origen de perfil guardado. Nunca debe bloquear ni romper el arranque.
+    await maybeAutoDetectPerfProfile();
+
     mainWindow = createMainWindow();
     attachUpdaterWindow(mainWindow);
 
@@ -101,6 +105,29 @@ async function boot() {
   } catch (err) {
     console.error(err);
     splashApi.setStatus(err?.message || "No se pudo iniciar Lumitrack.");
+  }
+}
+
+/** Primer arranque: recomienda perfil. Si falla, queda alto/default. */
+async function maybeAutoDetectPerfProfile() {
+  try {
+    const settingsService = await import("../server/services/settingsService.js");
+    if (settingsService.hasStored("perfProfileSource")) return;
+
+    const { probeHardware } = await import("./hardwareProbe.js");
+    const { recommendProfile } = await import("../server/services/hardwareProfile.js");
+    const hw = await probeHardware();
+    const profile = recommendProfile(hw);
+    settingsService.applyProfile(profile, "auto");
+    console.log(`[perf] Perfil auto: ${profile}`, hw);
+  } catch (err) {
+    console.error("[perf] Detección falló, usando alto/default:", err);
+    try {
+      const settingsService = await import("../server/services/settingsService.js");
+      settingsService.applyProfile("alto", "default");
+    } catch (fallbackErr) {
+      console.error("[perf] Fallback alto falló:", fallbackErr);
+    }
   }
 }
 

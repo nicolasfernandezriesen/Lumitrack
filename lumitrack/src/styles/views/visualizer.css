@@ -19,3 +19,12 @@
   transition: height 70ms linear;
   box-shadow: 0 0 14px rgba(var(--glow), 0.35);
 }
+
+:root[data-fx="reduced"] .bar,
+:root[data-fx="minimal"] .bar {
+  transition: none;
+}
+
+:root[data-fx="minimal"] .bar {
+  box-shadow: none;
+}

@@ -1,19 +1,27 @@
-// Caché RAM de audio para la playlist: actuales, historial y prefetch.
-// - Hasta MAX_HISTORY canciones ya escuchadas
-// - 1 canción actual
-// - 1 canción siguiente (prefetch en segundo plano)
-
-const MAX_HISTORY = 2;
+// Caché RAM de audio para la playlist: historial + actual + prefetch(s).
+import { getLimits } from "../services/performanceLimits.js";
 
 /** @type {Map<string, { buffer: Buffer, contentType: string }>} */
 const entries = new Map();
 
 /** @type {string | null} */
 let currentVideoId = null;
-/** @type {string | null} */
-let nextVideoId = null;
+/** @type {string[]} ids de prefetch (orden de prioridad) */
+let nextVideoIds = [];
 /** @type {string[]} ids escuchados más recientes primero */
 let historyIds = [];
+
+function historyLimit() {
+  return getLimits().audioCacheHistory;
+}
+
+function prefetchLimit() {
+  return getLimits().audioCachePrefetch;
+}
+
+function maxEntries() {
+  return historyLimit() + prefetchLimit() + 1;
+}
 
 /** Devuelve la entrada cacheada para el videoId, o null. */
 export function get(videoId) {
@@ -32,14 +40,9 @@ export function set(videoId, buffer, contentType, role = "current") {
   entries.set(videoId, { buffer, contentType });
 
   if (role === "next") {
-    if (
-      nextVideoId &&
-      nextVideoId !== videoId &&
-      nextVideoId !== currentVideoId
-    ) {
-      // Solo reemplaza el slot de prefetch; no borra historial.
+    if (!nextVideoIds.includes(videoId)) {
+      nextVideoIds = [...nextVideoIds, videoId];
     }
-    nextVideoId = videoId;
     prune();
     return;
   }
@@ -54,9 +57,7 @@ export function set(videoId, buffer, contentType, role = "current") {
   if (currentVideoId && currentVideoId !== videoId) {
     rememberHistory(currentVideoId);
   }
-  if (nextVideoId === videoId) {
-    nextVideoId = null;
-  }
+  nextVideoIds = nextVideoIds.filter((id) => id !== videoId);
   currentVideoId = videoId;
   historyIds = historyIds.filter((id) => id !== videoId);
   prune();
@@ -69,7 +70,7 @@ export function has(videoId) {
 export function clear() {
   entries.clear();
   currentVideoId = null;
-  nextVideoId = null;
+  nextVideoIds = [];
   historyIds = [];
 }
 
@@ -77,31 +78,43 @@ export function clear() {
 export function markCurrent(videoId) {
   if (!videoId || videoId === currentVideoId) return;
   if (currentVideoId) rememberHistory(currentVideoId);
-  if (nextVideoId === videoId) nextVideoId = null;
+  nextVideoIds = nextVideoIds.filter((id) => id !== videoId);
   currentVideoId = videoId;
   historyIds = historyIds.filter((id) => id !== videoId);
   prune();
 }
 
-/** Declara la pista a prefetchar como siguiente. */
-export function markNext(videoId) {
-  nextVideoId = videoId || null;
+/**
+ * Declara las pistas a prefetchear (lista priorizada).
+ * @param {string | string[] | null | undefined} ids
+ */
+export function markNext(ids) {
+  if (ids == null || ids === "") {
+    nextVideoIds = [];
+  } else if (Array.isArray(ids)) {
+    nextVideoIds = unique(ids);
+  } else {
+    nextVideoIds = [ids];
+  }
+  nextVideoIds = nextVideoIds.slice(0, prefetchLimit());
   prune();
 }
 
-/** Descarta una pista que dejó de ser la siguiente de la playlist. */
+/** Descarta una pista que dejó de ser prefetch de la playlist. */
 export function discardNext(videoId) {
-  if (!videoId || nextVideoId !== videoId) return;
-  nextVideoId = null;
+  if (!videoId || !nextVideoIds.includes(videoId)) return;
+  nextVideoIds = nextVideoIds.filter((id) => id !== videoId);
   entries.delete(videoId);
   prune();
 }
 
-/** Ids que deben permanecer en caché (actual + historial + next). */
+/** Ids que deben permanecer en caché (actual + historial + nexts). */
 export function retainIds() {
   const ids = [];
   if (currentVideoId) ids.push(currentVideoId);
-  if (nextVideoId && nextVideoId !== currentVideoId) ids.push(nextVideoId);
+  for (const id of nextVideoIds) {
+    if (id && !ids.includes(id)) ids.push(id);
+  }
   for (const id of historyIds) {
     if (!ids.includes(id)) ids.push(id);
   }
@@ -112,35 +125,60 @@ export function getCurrentId() {
   return currentVideoId;
 }
 
+/** @returns {string[]} */
+export function getNextIds() {
+  return nextVideoIds.slice();
+}
+
+/** Primera pista de prefetch (compat / depuración). */
 export function getNextId() {
-  return nextVideoId;
+  return nextVideoIds[0] || null;
 }
 
 export function size() {
   return entries.size;
 }
 
+/** Reaplica recorte cuando cambian los límites de settings. */
+export function applyLimits() {
+  prune();
+}
+
 function rememberHistory(videoId) {
   if (!videoId) return;
   historyIds = [videoId, ...historyIds.filter((id) => id !== videoId)].slice(
     0,
-    MAX_HISTORY,
+    historyLimit(),
   );
 }
 
 function prune() {
+  historyIds = historyIds.slice(0, historyLimit());
+  nextVideoIds = nextVideoIds.slice(0, prefetchLimit());
+
   const keep = new Set(retainIds());
   for (const id of [...entries.keys()]) {
     if (!keep.has(id)) entries.delete(id);
   }
-  // Si el next ya no está en entries y no es el marcado, no pasa nada;
-  // si hay demasiadas entradas por race, se recorta historial.
-  while (entries.size > MAX_HISTORY + 2) {
+
+  const nextSet = new Set(nextVideoIds);
+  while (entries.size > maxEntries()) {
     const oldest = historyIds[historyIds.length - 1];
     if (!oldest) break;
     historyIds.pop();
-    if (oldest !== currentVideoId && oldest !== nextVideoId) {
+    if (oldest !== currentVideoId && !nextSet.has(oldest)) {
       entries.delete(oldest);
     }
   }
+}
+
+function unique(ids) {
+  const seen = new Set();
+  const out = [];
+  for (const id of ids || []) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
 }

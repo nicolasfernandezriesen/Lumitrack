@@ -15,6 +15,7 @@ import ArtistDetailModal from "./views/ArtistDetailModal.vue";
 import UpdaterModal from "./views/UpdaterModal.vue";
 import { usePlayback } from "./composables/usePlayback.js";
 import { useUiShell } from "./composables/useUiShell.js";
+import { usePerformance } from "./composables/usePerformance.js";
 import { getUpdaterApi } from "./services/updaterClient.js";
 import { fetchSettings, saveSetting } from "./services/settingsApi.js";
 import {
@@ -42,7 +43,6 @@ const updaterApi = getUpdaterApi();
 const showFps = ref(false);
 const fps = ref(0);
 let playlistRequestSequence = 0;
-let fpsAnimationFrame = null;
 let fpsFrameCount = 0;
 let fpsSampleStartedAt = 0;
 
@@ -59,7 +59,31 @@ const {
 } = useUiShell();
 
 const {
-  BAR_COUNT,
+  barCount,
+  fpsCap,
+  perfProfile,
+  isCustomProfile,
+  isAutoRecommended,
+  applying,
+  applyFromSettings,
+  setProfile,
+  setSetting,
+} = usePerformance();
+
+function onVisualFrame() {
+  if (!showFps.value) return;
+  const now = performance.now();
+  if (!fpsSampleStartedAt) fpsSampleStartedAt = now;
+  fpsFrameCount += 1;
+  const elapsed = now - fpsSampleStartedAt;
+  if (elapsed >= 500) {
+    fps.value = Math.round((fpsFrameCount * 1000) / elapsed);
+    fpsFrameCount = 0;
+    fpsSampleStartedAt = now;
+  }
+}
+
+const {
   playlistSnap,
   playbackState,
   progress,
@@ -77,6 +101,7 @@ const {
   applyCoverPalette,
 } = usePlayback({
   getVisualizer: () => visualizerRef.value,
+  onVisualFrame,
 });
 
 async function handlePlaylistSelected(playlist) {
@@ -273,25 +298,14 @@ async function handlePlaylistPlayback(tracks, startIndex) {
   await playPlaylistTracks(tracks, startIndex);
 }
 
-function measureFps(now) {
-  fpsFrameCount += 1;
-  const elapsed = now - fpsSampleStartedAt;
-  if (elapsed >= 500) {
-    fps.value = Math.round((fpsFrameCount * 1000) / elapsed);
-    fpsFrameCount = 0;
-    fpsSampleStartedAt = now;
-  }
-  fpsAnimationFrame = window.requestAnimationFrame(measureFps);
-}
-
 watch(showFps, (enabled) => {
   if (enabled) {
     fpsFrameCount = 0;
     fpsSampleStartedAt = performance.now();
-    fpsAnimationFrame = window.requestAnimationFrame(measureFps);
-  } else if (fpsAnimationFrame !== null) {
-    window.cancelAnimationFrame(fpsAnimationFrame);
-    fpsAnimationFrame = null;
+    fps.value = 0;
+  } else {
+    fpsFrameCount = 0;
+    fpsSampleStartedAt = 0;
     fps.value = 0;
   }
 });
@@ -311,12 +325,31 @@ async function toggleFps(enabled) {
   }
 }
 
+async function handleSetProfile(name) {
+  try {
+    await setProfile(name);
+  } catch (err) {
+    console.error(err);
+    setSearchStatus("No se pudo cambiar el perfil de rendimiento.");
+  }
+}
+
+async function handleSetSetting(key, value) {
+  try {
+    await setSetting(key, value);
+  } catch (err) {
+    console.error(err);
+    setSearchStatus("No se pudo guardar el ajuste.");
+  }
+}
+
 async function loadSettings() {
   try {
     const settings = await fetchSettings();
     if (!fpsToggledByUser && typeof settings.showFps === "boolean") {
       showFps.value = settings.showFps;
     }
+    await applyFromSettings(settings);
   } catch (err) {
     console.error(err);
   }
@@ -394,9 +427,6 @@ onUnmounted(() => {
   window.removeEventListener("wheel", onWheel);
   window.removeEventListener("touchstart", onTouchStart);
   window.removeEventListener("touchend", onTouchEnd);
-  if (fpsAnimationFrame !== null) {
-    window.cancelAnimationFrame(fpsAnimationFrame);
-  }
 });
 </script>
 
@@ -404,7 +434,7 @@ onUnmounted(() => {
   <div id="stage">
     <div id="ambient"></div>
     <div id="grain"></div>
-    <Visualizer ref="visualizerRef" :bar-count="BAR_COUNT" />
+    <Visualizer ref="visualizerRef" :bar-count="barCount" />
   </div>
 
   <section id="playback-dock" aria-label="Reproductor y playlist">
@@ -496,7 +526,15 @@ onUnmounted(() => {
   <SettingsPanel
     :open="settingsOpen"
     :show-fps="showFps"
+    :perf-profile="perfProfile"
+    :is-custom-profile="isCustomProfile"
+    :is-auto-recommended="isAutoRecommended"
+    :applying-profile="applying"
+    :fps-cap="fpsCap"
+    :bar-count="barCount"
     @toggle-fps="toggleFps"
+    @set-profile="handleSetProfile"
+    @set-setting="handleSetSetting"
   />
 
   <div v-if="showFps" id="fps-counter" aria-label="Fotogramas por segundo">

@@ -5,8 +5,7 @@ import { ytDlpPath } from "../infrastructure/binaries.js";
 import * as urlCache from "../infrastructure/urlCache.js";
 import * as playlistUrlCache from "../infrastructure/playlistUrlCache.js";
 import { AUDIO_FORMAT, VIDEO_ID_RE, describeDirectUrl, watchUrl } from "../infrastructure/youtubeAudio.js";
-
-const CONCURRENCY = 2;
+import { getLimits, onLimitsChanged } from "./performanceLimits.js";
 
 /** @type {Map<string, { pinned: boolean, promise: Promise, abort: () => void }>} */
 const jobs = new Map();
@@ -34,9 +33,8 @@ export function prefetch(videoIds) {
 }
 
 /**
- * Actualiza la ventana de playlist (URLs: 2 atrás + 20 adelante + actual)
- * y encola la resolución de las que falten.
- * Prioriza actual + siguiente (upcoming[0]) al frente de la cola.
+ * Actualiza la ventana de playlist (límites desde settings) y encola
+ * la resolución de las que falten. Prioriza actual + siguientes.
  */
 export function setPlaylistWindow({ current = null, history = [], upcoming = [] } = {}) {
   playlistUrlCache.setWindow({ current, history, upcoming });
@@ -116,15 +114,28 @@ function resolve(videoId) {
   return startJob(videoId, true).promise;
 }
 
+function concurrency() {
+  return getLimits().urlConcurrency;
+}
+
 function pump() {
   if (deferPump || activeDownloads > 0) return;
 
-  while (jobs.size < CONCURRENCY && queue.length > 0) {
+  while (jobs.size < concurrency() && queue.length > 0) {
     const videoId = queue.shift();
     if (!videoId || urlCache.get(videoId) || jobs.has(videoId)) continue;
     startJob(videoId, false);
   }
 }
+
+/** Al cambiar urlConcurrency, retoma la cola (los jobs en curso terminan solos). */
+export function applyConcurrencyLimit() {
+  pump();
+}
+
+onLimitsChanged(() => {
+  pump();
+});
 
 function requeue(videoId) {
   if (!VIDEO_ID_RE.test(videoId)) return;

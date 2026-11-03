@@ -4,9 +4,9 @@ import {
   getAlbumDetails,
   getArtistDetails,
   getPlaylistDetails,
-  getRelatedTracks,
   searchTracks,
 } from "../services/searchService.js";
+import { getRecommendedTracks } from "../services/recommendationService.js";
 
 const router = Router();
 const SEARCH_FILTERS = new Set(["song", "artist", "album", "playlist", "video"]);
@@ -71,16 +71,31 @@ router.get("/artist/:artistId", async (req, res) => {
   }
 });
 
-/** Canciones similares para alimentar la playlist (radio / up-next). */
+/**
+ * Canciones siguientes para la playlist.
+ * Fase B: candidatos YTM reordenados localmente; si el ranking falla → Up Next.
+ */
 router.get("/related/:videoId", async (req, res) => {
   try {
     const exclude = String(req.query.exclude || "")
       .split(",")
       .map((id) => id.trim())
       .filter(Boolean);
-    const results = await getRelatedTracks(req.params.videoId, {
+    const seedArtist =
+      typeof req.query.artist === "string" ? req.query.artist : undefined;
+    const seedArtistId =
+      typeof req.query.artistId === "string" ? req.query.artistId : undefined;
+    const seedGenre =
+      typeof req.query.genre === "string" ? req.query.genre : undefined;
+    const results = await getRecommendedTracks(req.params.videoId, {
       limit: 20,
       excludeIds: exclude,
+      seed: {
+        videoId: req.params.videoId,
+        artist: seedArtist,
+        artistId: seedArtistId || null,
+        genre: seedGenre || null,
+      },
     });
     res.json({ results });
     if (results.length) prefetch(results.map((track) => track.videoId));

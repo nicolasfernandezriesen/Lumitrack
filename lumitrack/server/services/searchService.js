@@ -6,7 +6,7 @@ const VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 /** Cliente reutilizable; se inicializa una vez por proceso. */
 let clientPromise = null;
 
-function getClient() {
+export function getClient() {
   if (!clientPromise) {
     clientPromise = (async () => {
       const ytmusic = new YTMusic();
@@ -190,7 +190,7 @@ export async function getArtistDetails(artistId) {
 
 /**
  * Canciones similares / siguientes (radio de YouTube Music).
- * Por ahora sin ranking propio; más adelante se podrá reemplazar con SQLite.
+ * Fuente de candidatos; el ranking local vive en recommendationService (Fase B).
  */
 export async function getRelatedTracks(videoId, { limit = 12, excludeIds = [] } = {}) {
   if (!VIDEO_ID_RE.test(videoId)) return [];
@@ -249,6 +249,9 @@ function normalizeSong(song) {
     videoId,
     title: song.name || "Sin título",
     artist: pickArtist(song),
+    artistId: pickArtistId(song),
+    genre: pickGenre(song),
+    album: song.album?.name || null,
     thumbnail: pickBestThumbnail(song, videoId),
     publishedAt: null,
     duration: typeof song.duration === "number" ? song.duration : null,
@@ -274,6 +277,8 @@ function normalizeVideo(video) {
     videoId,
     title: video.name || "Sin título",
     artist: pickArtist(video),
+    artistId: pickArtistId(video),
+    genre: pickGenre(video),
     thumbnail: pickBestThumbnail(video, videoId),
     publishedAt: null,
     duration: typeof video.duration === "number" ? video.duration : null,
@@ -359,10 +364,43 @@ function normalizeUpNext(item) {
     videoId,
     title: item?.title || item?.name || "Sin título",
     artist: (artist || "Desconocido").toString(),
+    artistId: pickArtistId(item),
+    genre: pickGenre(item),
     thumbnail: thumb,
     publishedAt: null,
     duration,
+    source: "related_ytm",
   };
+}
+
+function pickArtistId(song) {
+  if (typeof song?.artistId === "string" && song.artistId.trim()) {
+    return song.artistId.trim();
+  }
+  if (typeof song?.artist?.artistId === "string" && song.artist.artistId.trim()) {
+    return song.artist.artistId.trim();
+  }
+  if (Array.isArray(song?.artists) && song.artists[0]?.artistId) {
+    return String(song.artists[0].artistId).trim() || null;
+  }
+  return null;
+}
+
+function pickGenre(song) {
+  if (typeof song?.genre === "string" && song.genre.trim()) {
+    return song.genre.trim();
+  }
+  if (Array.isArray(song?.genres) && song.genres.length) {
+    const first = song.genres.find((g) => typeof g === "string" && g.trim());
+    if (first) return first.trim();
+  }
+  if (Array.isArray(song?.tags) && song.tags.length) {
+    const first = song.tags.find(
+      (tag) => typeof tag === "string" && tag.trim().length >= 3,
+    );
+    if (first) return first.trim();
+  }
+  return null;
 }
 
 function pickArtist(song) {

@@ -1,5 +1,5 @@
 // Streaming local: URL directa ya resuelta, o yt-dlp si todavía no está.
-// Caché RAM multi-slot: historial (3) + actual + prefetch de la siguiente.
+// Caché RAM multi-slot: historial + actual + prefetch(s) según settings.
 
 import { spawn } from "node:child_process";
 import { Readable, Transform } from "node:stream";
@@ -7,19 +7,19 @@ import { pipeline } from "node:stream/promises";
 import { ytDlpPath, ffmpegDir, hasLocalFfmpeg } from "../infrastructure/binaries.js";
 import * as audioCache from "../infrastructure/audioCache.js";
 import { createByteAccumulator } from "../infrastructure/byteAccumulator.js";
+import * as playlistUrlCache from "../infrastructure/playlistUrlCache.js";
 import * as urlCache from "../infrastructure/urlCache.js";
 import { AUDIO_FORMAT, VIDEO_ID_RE, normalizeAudioContentType, watchUrl } from "../infrastructure/youtubeAudio.js";
 import * as directUrlService from "./directUrlService.js";
+import { getLimits, onLimitsChanged } from "./performanceLimits.js";
 
 const CONTENT_TYPE = "audio/webm";
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-/** Tras acumular este tamaño de la pista actual, arranca el prefetch de la siguiente. */
+/** Tras acumular este tamaño de la pista actual, arranca el prefetch (si earlyPrefetch). */
 const EARLY_PREFETCH_BYTES = 256 * 1024;
 const PARTIAL_WAIT_MS = 8_000;
 const PARTIAL_POLL_MS = 40;
-const MAX_SECTION_CACHE_BYTES = 64 * 1024 * 1024;
-const MAX_SECTION_CACHE_ENTRIES = 3;
 
 /** Descargas en curso: videoId → { promise, abort, role }. */
 const inflight = new Map();
@@ -33,8 +33,41 @@ const assembling = new Map();
 const sectionCache = new Map();
 let sectionCacheBytes = 0;
 
-/** @type {string | null} */
-let prefetchTargetId = null;
+/** @type {string[]} primeras N de upcoming según audioCachePrefetch */
+let prefetchTargetIds = [];
+/** @type {{ current?: string | null, history?: string[], upcoming?: string[] } | null} */
+let lastPlaylistWindow = null;
+/** Prefetch fallidos en la ventana actual (evita reintentos infinitos). */
+const prefetchFailedIds = new Set();
+
+function sectionCacheMaxBytes() {
+  return getLimits().sectionCacheMb * 1024 * 1024;
+}
+
+function sectionCacheMaxEntries() {
+  return getLimits().sectionCacheEntries;
+}
+
+function evictSectionCacheToLimits() {
+  const maxBytes = sectionCacheMaxBytes();
+  const maxEntries = sectionCacheMaxEntries();
+  while (
+    sectionCache.size > 0 &&
+    (sectionCache.size > maxEntries || sectionCacheBytes > maxBytes)
+  ) {
+    const oldestId = sectionCache.keys().next().value;
+    sectionCacheBytes -= sectionCache.get(oldestId).buffer.length;
+    sectionCache.delete(oldestId);
+  }
+}
+
+onLimitsChanged(() => {
+  evictSectionCacheToLimits();
+  audioCache.applyLimits();
+  playlistUrlCache.applyLimits();
+  directUrlService.applyConcurrencyLimit();
+  if (lastPlaylistWindow) setPlaylistWindow(lastPlaylistWindow);
+});
 
 /** Sirve audio desde caché, desde una URL ya resuelta, o mediante yt-dlp. */
 export function streamAudio(videoId, req, res) {
@@ -141,7 +174,7 @@ function streamSection(videoId, start, end, res) {
   proc.stdout.on("data", (chunk) => {
     if (clientAborted) return;
     if (cacheable) {
-      if (acc.length + chunk.length <= MAX_SECTION_CACHE_BYTES) {
+      if (acc.length + chunk.length <= sectionCacheMaxBytes()) {
         acc.push(chunk);
       } else {
         acc = null;
@@ -199,33 +232,47 @@ function cacheSection(videoId, start, end, buffer) {
     sectionCacheBytes -= previous.buffer.length;
     sectionCache.delete(videoId);
   }
+  const maxBytes = sectionCacheMaxBytes();
+  const maxEntries = sectionCacheMaxEntries();
   while (
     sectionCache.size > 0 &&
-    (sectionCache.size >= MAX_SECTION_CACHE_ENTRIES ||
-      sectionCacheBytes + buffer.length > MAX_SECTION_CACHE_BYTES)
+    (sectionCache.size >= maxEntries ||
+      sectionCacheBytes + buffer.length > maxBytes)
   ) {
     const oldestId = sectionCache.keys().next().value;
     sectionCacheBytes -= sectionCache.get(oldestId).buffer.length;
     sectionCache.delete(oldestId);
   }
-  if (buffer.length > MAX_SECTION_CACHE_BYTES) return;
+  if (buffer.length > maxBytes) return;
   sectionCache.set(videoId, { start, end, buffer });
   sectionCacheBytes += buffer.length;
 }
 
 /**
- * Declara la ventana de playlist y la pista a prefetchar tras la actual.
+ * Declara la ventana de playlist y las pistas a prefetchear tras la actual.
  * @param {{ current?: string | null, history?: string[], upcoming?: string[] }} window
  */
 export function setPlaylistWindow(window) {
+  lastPlaylistWindow = window || null;
+  prefetchFailedIds.clear();
   directUrlService.setPlaylistWindow(window);
-  const nextId = Array.isArray(window?.upcoming) ? window.upcoming[0] : null;
-  const previousNextId = audioCache.getNextId();
-  prefetchTargetId = nextId && VIDEO_ID_RE.test(nextId) ? nextId : null;
-  if (previousNextId && previousNextId !== prefetchTargetId) {
-    cancelPrefetch(previousNextId);
+
+  const upcoming = Array.isArray(window?.upcoming) ? window.upcoming : [];
+  const current = window?.current || null;
+  const prefetchCount = getLimits().audioCachePrefetch;
+  const nextIds = [];
+  for (const id of upcoming) {
+    if (!id || !VIDEO_ID_RE.test(id) || id === current) continue;
+    nextIds.push(id);
+    if (nextIds.length >= prefetchCount) break;
   }
-  audioCache.markNext(prefetchTargetId);
+
+  const previousNextIds = audioCache.getNextIds();
+  prefetchTargetIds = nextIds;
+  for (const id of previousNextIds) {
+    if (!prefetchTargetIds.includes(id)) cancelPrefetch(id);
+  }
+  audioCache.markNext(prefetchTargetIds);
   maybePrefetchNext();
 }
 
@@ -450,14 +497,35 @@ async function serveRangeFromAssembling(videoId, partial, req, res) {
   res.end(Buffer.from(view));
 }
 
-/** Tras cachear la actual (o al conocer la siguiente), descarga en segundo plano. */
+/**
+ * Tras cachear la actual (o al conocer siguientes), descarga en serie.
+ * Con earlyPrefetch=false solo arranca cuando la actual está completa en caché.
+ */
 function maybePrefetchNext() {
-  const nextId = prefetchTargetId;
-  if (!nextId || !VIDEO_ID_RE.test(nextId)) return;
-  if (audioCache.has(nextId) || inflight.has(nextId) || assembling.has(nextId)) return;
+  if (!prefetchTargetIds.length) return;
 
-  audioCache.markNext(nextId);
-  void prefetchAudio(nextId);
+  if (!getLimits().earlyPrefetch) {
+    const currentId = audioCache.getCurrentId();
+    if (currentId && !audioCache.has(currentId)) return;
+  }
+
+  const prefetchInflight = [...inflight.values()].some((e) => e.role === "next");
+  if (prefetchInflight) return;
+
+  for (const nextId of prefetchTargetIds) {
+    if (!nextId || !VIDEO_ID_RE.test(nextId)) continue;
+    if (prefetchFailedIds.has(nextId)) continue;
+    if (audioCache.has(nextId) || inflight.has(nextId) || assembling.has(nextId)) {
+      continue;
+    }
+
+    audioCache.markNext(prefetchTargetIds);
+    void prefetchAudio(nextId).then((ok) => {
+      if (!ok && !audioCache.has(nextId)) prefetchFailedIds.add(nextId);
+      maybePrefetchNext();
+    });
+    return;
+  }
 }
 
 function cancelPrefetch(videoId) {
@@ -470,9 +538,11 @@ function cancelPrefetch(videoId) {
   audioCache.discardNext(videoId);
 }
 
-/** Descarga silenciosa a caché (sin respuesta HTTP al cliente). */
+/** Descarga silenciosa a caché (sin respuesta HTTP al cliente). @returns {Promise<boolean>} */
 async function prefetchAudio(videoId) {
-  if (prefetchTargetId !== videoId || inflight.has(videoId) || audioCache.has(videoId)) return;
+  if (!prefetchTargetIds.includes(videoId) || inflight.has(videoId) || audioCache.has(videoId)) {
+    return false;
+  }
 
   let entry = urlCache.get(videoId);
   if (!entry) {
@@ -482,18 +552,19 @@ async function prefetchAudio(videoId) {
       entry = null;
     }
   }
-  if (prefetchTargetId !== videoId || audioCache.has(videoId)) return;
-
-  if (!entry) {
-    await prefetchFromYtDlp(videoId);
-    return;
+  if (!prefetchTargetIds.includes(videoId) || audioCache.has(videoId)) {
+    return audioCache.has(videoId);
   }
 
-  await prefetchFromDirect(videoId, entry);
+  if (!entry) {
+    return prefetchFromYtDlp(videoId);
+  }
+
+  return prefetchFromDirect(videoId, entry);
 }
 
 async function prefetchFromDirect(videoId, entry) {
-  if (inflight.has(videoId) || audioCache.has(videoId)) return;
+  if (inflight.has(videoId) || audioCache.has(videoId)) return false;
 
   const controller = new AbortController();
   let settle = null;
@@ -530,7 +601,7 @@ async function prefetchFromDirect(videoId, entry) {
       console.error("Prefetch CDN falló:", err.message);
       urlCache.remove(videoId);
     }
-    return;
+    return false;
   }
 
   if (upstream.status !== 200 || !upstream.body) {
@@ -538,7 +609,7 @@ async function prefetchFromDirect(videoId, entry) {
     dropInflight();
     settle?.(false);
     urlCache.remove(videoId);
-    return;
+    return false;
   }
 
   const contentType = normalizeAudioContentType(upstream.headers.get("content-type")) || entry.contentType;
@@ -549,7 +620,7 @@ async function prefetchFromDirect(videoId, entry) {
 
   try {
     for await (const chunk of Readable.fromWeb(upstream.body)) {
-      if (prefetchTargetId !== videoId && audioCache.getCurrentId() !== videoId) {
+      if (!prefetchTargetIds.includes(videoId) && audioCache.getCurrentId() !== videoId) {
         controller.abort();
         break;
       }
@@ -563,13 +634,14 @@ async function prefetchFromDirect(videoId, entry) {
 
   dropInflight();
   if (assembling.get(videoId) === assembly) assembling.delete(videoId);
-  if (acc.length > 0 && (prefetchTargetId === videoId || audioCache.getCurrentId() === videoId)) {
+  if (acc.length > 0 && (prefetchTargetIds.includes(videoId) || audioCache.getCurrentId() === videoId)) {
     const role = audioCache.getCurrentId() === videoId ? "current" : "next";
     audioCache.set(videoId, acc.take(), contentType, role);
     settle?.(true);
-    return;
+    return true;
   }
   settle?.(false);
+  return false;
 }
 
 function prefetchFromYtDlp(videoId) {
@@ -617,7 +689,7 @@ function prefetchFromYtDlp(videoId) {
       if (current && current.promise === donePromise) inflight.delete(videoId);
       if (assembling.get(videoId) === assembly) assembling.delete(videoId);
 
-      if (code === 0 && acc.length > 0 && (prefetchTargetId === videoId || audioCache.getCurrentId() === videoId)) {
+      if (code === 0 && acc.length > 0 && (prefetchTargetIds.includes(videoId) || audioCache.getCurrentId() === videoId)) {
         const role = audioCache.getCurrentId() === videoId ? "current" : "next";
         audioCache.set(videoId, acc.take(), CONTENT_TYPE, role);
         settle?.(true);
@@ -632,7 +704,7 @@ function prefetchFromYtDlp(videoId) {
 
 /** Reenvía el audio del CDN a medida que llega y lo cachea al completar. */
 async function proxyDirect(videoId, entry, req, res, role = "current") {
-  abortInflightExcept(videoId, { keepPrefetch: prefetchTargetId });
+  abortInflightExcept(videoId, { keepPrefetch: prefetchTargetIds });
 
   const controller = new AbortController();
   let clientAborted = false;
@@ -707,7 +779,7 @@ async function proxyDirect(videoId, entry, req, res, role = "current") {
       acc.push(chunk);
       if (!earlyPrefetchArmed && acc.length >= EARLY_PREFETCH_BYTES) {
         earlyPrefetchArmed = true;
-        maybePrefetchNext();
+        if (getLimits().earlyPrefetch) maybePrefetchNext();
       }
       callback(null, chunk);
     },
@@ -741,7 +813,7 @@ async function proxyDirect(videoId, entry, req, res, role = "current") {
 
 /** Transmite yt-dlp y acumula chunks para cachearlos al finalizar. */
 function streamFromYtDlp(videoId, res, role = "current", onCached) {
-  abortInflightExcept(videoId, { keepPrefetch: prefetchTargetId });
+  abortInflightExcept(videoId, { keepPrefetch: prefetchTargetIds });
 
   const args = [
     "-f",
@@ -796,7 +868,7 @@ function streamFromYtDlp(videoId, res, role = "current", onCached) {
     acc.push(chunk);
     if (!earlyPrefetchArmed && acc.length >= EARLY_PREFETCH_BYTES) {
       earlyPrefetchArmed = true;
-      maybePrefetchNext();
+      if (getLimits().earlyPrefetch) maybePrefetchNext();
     }
   });
   proc.stdout.pipe(res);
@@ -851,12 +923,15 @@ function streamFromYtDlp(videoId, res, role = "current", onCached) {
 
 /**
  * Cancela descargas en curso de otras canciones.
- * Conserva la actual y, si aplica, el prefetch de la siguiente.
+ * Conserva la actual y, si aplica, los prefetch marcados.
  */
-function abortInflightExcept(videoId, { keepPrefetch = null } = {}) {
+function abortInflightExcept(videoId, { keepPrefetch = [] } = {}) {
+  const keep = new Set(
+    Array.isArray(keepPrefetch) ? keepPrefetch : keepPrefetch ? [keepPrefetch] : [],
+  );
   for (const [id, entry] of inflight) {
     if (id === videoId) continue;
-    if (keepPrefetch && id === keepPrefetch && entry.role === "next") continue;
+    if (keep.has(id) && entry.role === "next") continue;
     entry.abort();
     inflight.delete(id);
   }
@@ -878,7 +953,9 @@ function isAbortError(err) {
 
 /** Mata cualquier descarga que siga en curso, por ejemplo al cerrar la ventana. */
 export function abortAllStreams() {
-  prefetchTargetId = null;
+  prefetchTargetIds = [];
+  prefetchFailedIds.clear();
+  lastPlaylistWindow = null;
   for (const entry of inflight.values()) {
     entry.abort();
   }

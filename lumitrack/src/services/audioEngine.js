@@ -4,7 +4,6 @@ import {
   getCachedTrackSection,
 } from "./searchApi.js";
 
-const FFT_SIZE = 4096;
 const MIN_FREQ_HZ = 60;
 const MAX_FREQ_HZ = 16000;
 const CACHE_POLL_MS = 1500;
@@ -16,7 +15,15 @@ export const PlaybackState = {
   ENDED: "ended",
 };
 
-export function createAudioEngine({ barCount, onError, onStateChange, onProgress }) {
+export function createAudioEngine({
+  barCount: initialBarCount = 100,
+  fpsCap: initialFpsCap = 30,
+  fftSize: initialFftSize = 4096,
+  analyserSmoothing: initialSmoothing = 0.75,
+  onError,
+  onStateChange,
+  onProgress,
+}) {
   let audioCtx = null;
   let analyser = null;
   let gainNode = null;
@@ -40,6 +47,12 @@ export function createAudioEngine({ barCount, onError, onStateChange, onProgress
   let cacheWatchTimer = null;
   let volume = 1;
   let muted = false;
+  let barCount = initialBarCount;
+  let fpsCap = initialFpsCap;
+  let fftSize = initialFftSize;
+  let analyserSmoothing = initialSmoothing;
+  let frameInterval = fpsCap > 0 ? 1000 / fpsCap : 0;
+  let lastFrame = 0;
   let levelsBuf = new Array(barCount);
   let visibilityBound = false;
 
@@ -67,8 +80,8 @@ export function createAudioEngine({ barCount, onError, onStateChange, onProgress
 
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     analyser = audioCtx.createAnalyser();
-    analyser.fftSize = FFT_SIZE;
-    analyser.smoothingTimeConstant = 0.75;
+    analyser.fftSize = fftSize;
+    analyser.smoothingTimeConstant = analyserSmoothing;
     bufferLength = analyser.frequencyBinCount;
     dataArray = new Uint8Array(bufferLength);
     barRanges = buildBarRanges(audioCtx.sampleRate, bufferLength, barCount);
@@ -131,7 +144,7 @@ export function createAudioEngine({ barCount, onError, onStateChange, onProgress
 
   // Distribuye el rango audible en tramos logarítmicos sin colisiones.
   function buildBarRanges(sampleRate, binCount, bars) {
-    const binHz = sampleRate / FFT_SIZE;
+    const binHz = sampleRate / fftSize;
     const maxHz = Math.min(MAX_FREQ_HZ, (sampleRate / 2) * 0.9);
     const minBin = Math.max(1, Math.floor(MIN_FREQ_HZ / binHz));
     const maxBin = Math.min(binCount, Math.ceil(maxHz / binHz));
@@ -167,15 +180,49 @@ export function createAudioEngine({ barCount, onError, onStateChange, onProgress
     return levelsBuf;
   }
 
+  /** Aplica ajustes de visualización. Si el grafo aún no existe, solo guarda. */
+  function applyConfig(cfg = {}) {
+    if (cfg.fpsCap != null) {
+      fpsCap = cfg.fpsCap;
+      // fpsCap 0 = sin límite: un frame por cada requestAnimationFrame.
+      frameInterval = fpsCap > 0 ? 1000 / fpsCap : 0;
+    }
+    if (cfg.barCount != null) barCount = cfg.barCount;
+    if (cfg.fftSize != null) fftSize = cfg.fftSize;
+    if (cfg.analyserSmoothing != null) analyserSmoothing = cfg.analyserSmoothing;
+
+    if (!audioCtx || !analyser) {
+      levelsBuf = new Array(barCount);
+      levelsBuf.fill(3);
+      return;
+    }
+
+    analyser.fftSize = fftSize;
+    analyser.smoothingTimeConstant = analyserSmoothing;
+    bufferLength = analyser.frequencyBinCount;
+    dataArray = new Uint8Array(bufferLength);
+    barRanges = buildBarRanges(audioCtx.sampleRate, bufferLength, barCount);
+    levelsBuf = new Array(barCount);
+    levelsBuf.fill(3);
+  }
+
   function startVisualLoop() {
     if (document.hidden || state !== PlaybackState.PLAYING) return;
     if (rafId) return;
-    const tick = () => {
+    lastFrame = performance.now();
+    const tick = (now) => {
       if (state !== PlaybackState.PLAYING || document.hidden) {
         rafId = null;
         return;
       }
       rafId = requestAnimationFrame(tick);
+      const elapsed = now - lastFrame;
+      if (frameInterval > 0) {
+        if (elapsed < frameInterval - 1) return;
+        lastFrame = now - (elapsed % frameInterval);
+      } else {
+        lastFrame = now;
+      }
       onFrame?.(frequencyLevels());
     };
     rafId = requestAnimationFrame(tick);
@@ -565,5 +612,15 @@ export function createAudioEngine({ barCount, onError, onStateChange, onProgress
     }
   }
 
-  return { play, pause, resume, replay, seek, currentState, getCurrentTime, setVolume };
+  return {
+    play,
+    pause,
+    resume,
+    replay,
+    seek,
+    currentState,
+    getCurrentTime,
+    setVolume,
+    applyConfig,
+  };
 }

@@ -2,8 +2,10 @@
 // historial, etc.) crear 00N_nombre.js con { version, name, up(db) } y
 // agregarlo al final de la lista. Nunca editar migraciones ya publicadas.
 import m001 from "./001_settings.js";
+import m002 from "./002_recommendation_memory.js";
+import m003 from "./003_track_features.js";
 
-export const migrations = [m001];
+export const migrations = [m001, m002, m003];
 
 /** Aplica las migraciones pendientes; el progreso queda en PRAGMA user_version. */
 export function runMigrations(db) {

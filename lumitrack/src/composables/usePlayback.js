@@ -6,9 +6,10 @@ import {
   extractDominantColor,
   complementary,
 } from "../services/colorExtractor.js";
+import { recordPlayEventSafe } from "../services/playMemoryApi.js";
 import { useUiShell } from "./useUiShell.js";
+import { usePerformance } from "./usePerformance.js";
 
-const BAR_COUNT = 100;
 const APP_NAME = "Lumitrack";
 const IDLE_TITLE = `${APP_NAME} — Visualizador audiorreactivo`;
 const MUSIC_NOTE = "\u{1F3B5}\uFE0E";
@@ -26,10 +27,15 @@ const emptySnapshot = {
 
 /**
  * Orquestación de reproducción + playlist (paridad con el antiguo main.js).
- * @param {{ getVisualizer: () => { setLevels: Function, applyPalette: Function } | null }} options
+ * Fase A: instrumenta señales locales hacia SQLite vía /api/play-events.
+ * @param {{
+ *   getVisualizer: () => { setLevels: Function, applyPalette: Function } | null,
+ *   onVisualFrame?: () => void,
+ * }} options
  */
-export function usePlayback({ getVisualizer }) {
+export function usePlayback({ getVisualizer, onVisualFrame }) {
   const { setPlaylistOpen, setSearchStatus } = useUiShell();
+  const { barCount, bindAudioEngine, bindPlaylist } = usePerformance();
 
   const playlistSnap = shallowRef({ ...emptySnapshot });
   const playbackState = ref(PlaybackState.IDLE);
@@ -47,6 +53,8 @@ export function usePlayback({ getVisualizer }) {
   let playlist = null;
   let audioEngine = null;
   let mediaKeys = null;
+  /** @type {{ track: object, startedAt: number } | null} */
+  let activePlaySession = null;
 
   function syncDocumentTitle(state) {
     const playing = state === PlaybackState.PLAYING && currentTrackTitle;
@@ -63,8 +71,55 @@ export function usePlayback({ getVisualizer }) {
     visualizer.applyPalette(dominant, complementary(dominant));
   }
 
+  function listenedMsFromEngine() {
+    const fromEngine = audioEngine?.getCurrentTime?.();
+    if (Number.isFinite(fromEngine) && fromEngine >= 0) {
+      return Math.round(fromEngine * 1000);
+    }
+    const fromProgress = progress.value?.currentTime;
+    if (Number.isFinite(fromProgress) && fromProgress >= 0) {
+      return Math.round(fromProgress * 1000);
+    }
+    return 0;
+  }
+
+  function finalizeActivePlay({
+    endedNaturally = false,
+    reason = "replaced",
+  } = {}) {
+    const session = activePlaySession;
+    activePlaySession = null;
+    if (!session?.track?.videoId) return;
+
+    const durationSec = Number.isFinite(session.track.duration)
+      ? session.track.duration
+      : Number.isFinite(progress.value?.duration)
+        ? progress.value.duration
+        : null;
+    const track =
+      durationSec != null && !Number.isFinite(session.track.duration)
+        ? { ...session.track, duration: durationSec }
+        : session.track;
+
+    recordPlayEventSafe({
+      track,
+      startedAt: session.startedAt,
+      listenedMs: listenedMsFromEngine(),
+      source: track.source || "manual",
+      endedNaturally,
+      reason,
+    });
+  }
+
   async function playTrack(track) {
     if (!track?.videoId || !audioEngine) return;
+    if (
+      activePlaySession?.track?.videoId &&
+      activePlaySession.track.videoId !== track.videoId
+    ) {
+      finalizeActivePlay({ reason: "replaced" });
+    }
+
     const visualizer = getVisualizer?.();
     currentTrackTitle = track.title?.trim() || "";
     currentTrack.value = track;
@@ -76,13 +131,19 @@ export function usePlayback({ getVisualizer }) {
     });
     loading.value = true;
     progress.value = { currentTime: 0, duration: 0, bufferedEnd: 0 };
+    activePlaySession = {
+      track,
+      startedAt: Date.now(),
+    };
 
     try {
       await audioEngine.play(track.videoId, (levels) => {
         visualizer?.setLevels?.(levels);
+        onVisualFrame?.();
       });
     } catch (err) {
       console.error("No se pudo reproducir:", err);
+      activePlaySession = null;
       currentTrackTitle = "";
       mediaKeys?.clear();
       syncDocumentTitle(PlaybackState.IDLE);
@@ -94,23 +155,32 @@ export function usePlayback({ getVisualizer }) {
 
   async function handleTrackSelected(track) {
     autoAdvanceToken += 1;
-    await playlist.playFromSelection(track);
-    await playTrack(track);
+    finalizeActivePlay({ reason: "replaced" });
+    const tagged = {
+      ...track,
+      source: track?.source || "manual",
+    };
+    await playlist.playFromSelection(tagged);
+    await playTrack(playlist.snapshot().current || tagged);
   }
 
   async function handlePlaylistSelected(tracks, startIndex = 0) {
-    const track = tracks?.[startIndex];
-    if (!track?.videoId) return;
+    const seed = tracks?.[startIndex];
+    if (!seed?.videoId) return;
     autoAdvanceToken += 1;
+    finalizeActivePlay({ reason: "replaced" });
     await playlist.playPlaylist(tracks, startIndex);
     setPlaylistOpen(true);
-    await playTrack(track);
+    await playTrack(playlist.snapshot().current || seed);
   }
 
   async function handleTrackPlayNext(track) {
     const snapshot = playlist.snapshot();
     if (!snapshot.current) {
-      await handleTrackSelected(track);
+      await handleTrackSelected({
+        ...track,
+        source: track?.source || "play_next",
+      });
       return;
     }
     if (snapshot.current.videoId === track.videoId) {
@@ -118,7 +188,10 @@ export function usePlayback({ getVisualizer }) {
       return;
     }
 
-    playlist.playNext(track);
+    playlist.playNext({
+      ...track,
+      source: track?.source || "play_next",
+    });
     setSearchStatus(
       `“${track.title || "La canción"}” se reproducirá a continuación.`,
     );
@@ -126,6 +199,7 @@ export function usePlayback({ getVisualizer }) {
 
   async function handleTrackEnded() {
     const token = ++autoAdvanceToken;
+    finalizeActivePlay({ endedNaturally: true, reason: "ended" });
     const next = await playlist.goNext();
     if (token !== autoAdvanceToken) return;
     if (next) await playTrack(next);
@@ -135,6 +209,7 @@ export function usePlayback({ getVisualizer }) {
     const snap = playlist.snapshot();
     if (!snap.current) return;
     autoAdvanceToken += 1;
+    finalizeActivePlay({ reason: "skip_next" });
     const next = await playlist.goNext();
     if (next) {
       await playTrack(next);
@@ -161,6 +236,7 @@ export function usePlayback({ getVisualizer }) {
 
     if (snap.hasPrevious) {
       autoAdvanceToken += 1;
+      finalizeActivePlay({ reason: "skip_prev" });
       const prev = playlist.goPrevious();
       if (prev) {
         await playTrack(prev);
@@ -202,11 +278,22 @@ export function usePlayback({ getVisualizer }) {
   }
 
   function removeTrack(videoId) {
-    playlist?.removeTrack(videoId);
+    const result = playlist?.removeTrack(videoId);
+    if (result?.removedFromUpcoming && result.removedTrack?.videoId) {
+      recordPlayEventSafe({
+        track: result.removedTrack,
+        startedAt: Date.now(),
+        listenedMs: 0,
+        source: "queue_remove",
+        endedNaturally: false,
+        reason: "queue_remove",
+      });
+    }
   }
 
   onMounted(() => {
     playlist = createPlaylistController();
+    bindPlaylist(playlist);
     playlist.subscribe((snap) => {
       playlistSnap.value = snap;
     });
@@ -225,7 +312,7 @@ export function usePlayback({ getVisualizer }) {
     });
 
     audioEngine = createAudioEngine({
-      barCount: BAR_COUNT,
+      barCount: barCount.value,
       onError: (message) => setSearchStatus(message),
       onStateChange: (state) => {
         playbackState.value = state;
@@ -241,16 +328,18 @@ export function usePlayback({ getVisualizer }) {
         });
       },
     });
+    bindAudioEngine(audioEngine);
 
     mediaKeys.init();
   });
 
   onUnmounted(() => {
+    finalizeActivePlay({ reason: "replaced" });
     document.title = IDLE_TITLE;
   });
 
   return {
-    BAR_COUNT,
+    barCount,
     PlaybackState,
     playlistSnap,
     playbackState,

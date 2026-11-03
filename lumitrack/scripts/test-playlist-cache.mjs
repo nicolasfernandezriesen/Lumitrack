@@ -135,7 +135,8 @@ try {
   YTMusic.prototype.getArtistSongs = originalGetArtistSongs;
 }
 
-// --- audioCache: historial + actual + next ---
+// --- audioCache: historial + actual + next (defaults = preset alto: hist 4, prefetch 2) ---
+audioCache.clear();
 audioCache.markCurrent("aaa11111111");
 audioCache.set("aaa11111111", buf("a"), "audio/webm", "current");
 assert.equal(audioCache.has("aaa11111111"), true);
@@ -158,18 +159,19 @@ for (const id of ["ddd44444444", "eee55555555", "fff66666666", "ggg77777777"]) {
   audioCache.set(id, buf(id), "audio/webm", "current");
 }
 
+// tope = history(4) + prefetch(2) + current(1)
 assert.ok(
-  audioCache.size() <= 4,
+  audioCache.size() <= 7,
   `size=${audioCache.size()} no debe crecer sin límite`,
 );
 assert.equal(
   audioCache.has("aaa11111111"),
   false,
-  "conserva solo dos pistas escuchadas",
+  "el historial más viejo se recorta",
 );
 assert.equal(audioCache.has("ggg77777777"), true);
 
-audioCache.markNext("hhh88888888");
+audioCache.markNext(["hhh88888888", "iii99999999"]);
 audioCache.set("hhh88888888", buf("old next"), "audio/webm", "next");
 audioCache.discardNext("hhh88888888");
 assert.equal(
@@ -177,7 +179,7 @@ assert.equal(
   false,
   "la siguiente reemplazada sale de caché",
 );
-assert.equal(audioCache.getNextId(), null);
+assert.equal(audioCache.getNextIds().includes("hhh88888888"), false);
 
 globalThis.fetch = async () => ({
   ok: true,
@@ -237,8 +239,8 @@ for (let index = 0; index < 12; index += 1) {
 }
 assert.equal(
   longPlaylist.snapshot().history.length,
-  10,
-  "conserva diez canciones escuchadas",
+  11,
+  "conserva el historial dentro del límite (default alto=15)",
 );
 assert.equal(longPlaylist.snapshot().history[0].videoId, "old00000010");
 
@@ -282,7 +284,7 @@ assert.deepEqual(
 longPlaylist.removeTrack("old00000010");
 assert.equal(
   longPlaylist.snapshot().history.length,
-  9,
+  10,
   "permite quitar una canción escuchada",
 );
 assert.equal(
@@ -331,7 +333,7 @@ globalThis.fetch = async (input) => {
     json: async () => ({
       results: relatedCatalog
         .filter((track) => !excluded.has(track.videoId))
-        .slice(0, 20),
+        .slice(0, 40),
     }),
   };
 };
@@ -389,8 +391,8 @@ await refillPlaylist.playFromSelection({
 });
 assert.equal(
   refillPlaylist.snapshot().upcoming.length,
-  20,
-  "la cola inicia con veinte relacionadas",
+  30,
+  "la cola inicia con el límite de próximas (default alto=30)",
 );
 
 const firstRelated = refillPlaylist.peekNext();
@@ -398,8 +400,8 @@ assert.equal((await refillPlaylist.goNext()).videoId, firstRelated.videoId);
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(
   refillPlaylist.snapshot().upcoming.length,
-  20,
-  "al avanzar, agrega una relacionada para mantener veinte próximas",
+  30,
+  "al avanzar, rellena para mantener el límite de próximas",
 );
 
 const removedRelated = refillPlaylist.snapshot().upcoming[5];
@@ -407,7 +409,7 @@ refillPlaylist.removeTrack(removedRelated.videoId);
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(
   refillPlaylist.snapshot().upcoming.length,
-  20,
+  30,
   "al quitar una próxima, agrega una canción de reemplazo",
 );
 assert.equal(
@@ -419,13 +421,14 @@ assert.equal(
 );
 globalThis.fetch = originalFetch;
 
-// --- playlistUrlCache: actual + 2 de historial + 20 próximas ---
+// --- playlistUrlCache: actual + hist(4 alto) + 20 próximas ---
 const fake = (id) => ({
   url: `https://example.com/${id}`,
   contentType: "audio/webm",
   expiresAt: Date.now() + 60_000,
 });
 
+playlistUrlCache.clear();
 playlistUrlCache.setWindow({
   current: "cur000000001",
   history: [
@@ -447,10 +450,10 @@ playlistUrlCache.setWindow({
 });
 
 const windowIds = playlistUrlCache.windowIds();
-assert.equal(windowIds.length, 23);
+assert.equal(windowIds.length, 25);
 assert.ok(windowIds.includes("cur000000001"));
-assert.ok(windowIds.includes("h2________2"));
-assert.ok(!windowIds.includes("h3________3"));
+assert.ok(windowIds.includes("h4________4"));
+assert.ok(!windowIds.includes("h5________5"));
 assert.ok(windowIds.includes("u0000000001"));
 assert.ok(windowIds.includes("u0000000020"));
 assert.ok(!windowIds.includes("u0000000021"));
