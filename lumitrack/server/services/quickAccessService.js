@@ -484,13 +484,25 @@ async function resolveHomeArtists(home, excludeKeys) {
   return resolved.filter(Boolean);
 }
 
-let remoteCache = {
-  value: null,
-  at: 0,
-  signature: "",
-  personalized: false,
-  promise: null,
-};
+function createRemoteCache() {
+  return {
+    value: null,
+    at: 0,
+    signature: "",
+    personalized: false,
+    promise: null,
+  };
+}
+
+let remoteCache = createRemoteCache();
+
+/**
+ * Descarta las recomendaciones personalizadas cacheadas (reinicio del
+ * algoritmo). Un refresco en curso escribe sobre el objeto viejo, no sobre el nuevo.
+ */
+export function clearQuickAccessCache() {
+  remoteCache = createRemoteCache();
+}
 
 /** Stale-while-revalidate: devuelve lo cacheado y refresca en segundo plano. */
 async function getRemote(local) {
@@ -499,19 +511,20 @@ async function getRemote(local) {
     local.topArtists.map((artist) => artist.artistId).join(","),
   ].join("|");
   const now = Date.now();
+  const cache = remoteCache;
   const fresh =
-    remoteCache.value &&
-    remoteCache.signature === signature &&
-    now - remoteCache.at < REMOTE_TTL_MS;
-  if (fresh) return remoteCache.value;
+    cache.value &&
+    cache.signature === signature &&
+    now - cache.at < REMOTE_TTL_MS;
+  if (fresh) return cache.value;
 
-  if (!remoteCache.promise) {
-    remoteCache.promise = buildRemote(local)
+  if (!cache.promise) {
+    cache.promise = buildRemote(local)
       .then((value) => {
-        remoteCache.value = value;
-        remoteCache.at = Date.now();
-        remoteCache.signature = signature;
-        remoteCache.personalized = local.seeds.length > 0;
+        cache.value = value;
+        cache.at = Date.now();
+        cache.signature = signature;
+        cache.personalized = local.seeds.length > 0;
         return value;
       })
       .catch((err) => {
@@ -519,7 +532,7 @@ async function getRemote(local) {
         return null;
       })
       .finally(() => {
-        remoteCache.promise = null;
+        cache.promise = null;
       });
   }
 
@@ -527,9 +540,9 @@ async function getRemote(local) {
   // caché era de un usuario sin historial y ya hay semillas, se espera: servir
   // tendencias a quien ya escuchó música se ve como si el algoritmo no anduviera.
   const staleIsUsable =
-    remoteCache.value && (remoteCache.personalized || local.seeds.length === 0);
-  if (staleIsUsable) return remoteCache.value;
-  return (await remoteCache.promise) || remoteCache.value || EMPTY_REMOTE;
+    cache.value && (cache.personalized || local.seeds.length === 0);
+  if (staleIsUsable) return cache.value;
+  return (await cache.promise) || cache.value || EMPTY_REMOTE;
 }
 
 // ───────────────────────── ensamblado ─────────────────────────

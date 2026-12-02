@@ -19,6 +19,8 @@ const queued = new Set();
 /** @type {string[]} */
 const queue = [];
 let busy = false;
+/** Cambia en cada reinicio del algoritmo: invalida los análisis en curso. */
+let generation = 0;
 
 function ensureAnalysisDir() {
   mkdirSync(ANALYSIS_CACHE_DIR, { recursive: true });
@@ -333,10 +335,13 @@ async function analyzeVideoId(videoId) {
 
   trackFeaturesRepo.markPending(videoId);
 
+  const startedGeneration = generation;
   let samplePath = null;
   try {
     samplePath = await materializeSample(videoId);
     const features = await extractWithFfmpeg(samplePath);
+    // Si el algoritmo se reinició durante el análisis, el resultado se descarta.
+    if (startedGeneration !== generation) return null;
     trackFeaturesRepo.markReady({
       videoId,
       bpm: features.bpm,
@@ -348,7 +353,9 @@ async function analyzeVideoId(videoId) {
     });
     return trackFeaturesRepo.getByVideoId(videoId);
   } catch (err) {
-    trackFeaturesRepo.markError(videoId, err.message || String(err));
+    if (startedGeneration === generation) {
+      trackFeaturesRepo.markError(videoId, err.message || String(err));
+    }
     throw err;
   } finally {
     safeUnlink(samplePath);
@@ -401,6 +408,13 @@ export function enqueueFeatureAnalysis(videoId) {
 /** Útil para tests / diagnóstico. */
 export async function analyzeTrackNow(videoId) {
   return analyzeVideoId(videoId);
+}
+
+/** Vacía la cola y descarta el análisis en curso (reinicio del algoritmo). */
+export function resetFeatureAnalysis() {
+  generation += 1;
+  queue.length = 0;
+  queued.clear();
 }
 
 export function getFeatureAnalysisQueueSize() {

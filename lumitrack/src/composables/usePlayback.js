@@ -111,6 +111,14 @@ export function usePlayback({ getVisualizer, onVisualFrame }) {
     });
   }
 
+  /**
+   * Descarta la sesión de escucha en curso sin registrarla (reinicio del
+   * algoritmo: la canción que suena no debe entrar al historial recién borrado).
+   */
+  function discardActivePlay() {
+    activePlaySession = null;
+  }
+
   async function playTrack(track) {
     if (!track?.videoId || !audioEngine) return;
     if (
@@ -361,5 +369,6 @@ export function usePlayback({ getVisualizer, onVisualFrame }) {
     removeTrack,
     reorderUpcoming,
     applyCoverPalette,
+    discardActivePlay,
   };
 }

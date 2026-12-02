@@ -253,6 +253,32 @@
   transform: translateX(16px);
 }
 
+#settings-panel .setting-row--danger {
+  --danger: #e5484d;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+#settings-panel .setting-row--danger .setting-label {
+  color: var(--danger);
+}
+
+#settings-panel .setting-row--danger .setting-help-button {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+#settings-panel .setting-row--danger .setting-switch.is-on {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+#settings-panel .setting-row--danger .setting-switch:focus-visible,
+#settings-panel .setting-row--danger .setting-help-button:focus-visible {
+  outline-color: var(--danger);
+}
+
 #fps-counter {
   position: fixed;
   top: 16px;

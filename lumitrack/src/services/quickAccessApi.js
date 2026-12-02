@@ -1,10 +1,27 @@
+/** Última respuesta: al reabrir el modal se muestra al instante y se refresca. */
+let cachedQuickAccess = null;
+/** Cambia al limpiar la caché: una respuesta en vuelo anterior no la repuebla. */
+let cacheEpoch = 0;
+
+export function getCachedQuickAccess() {
+  return cachedQuickAccess;
+}
+
+/** Descarta la última respuesta (p. ej. tras reiniciar el algoritmo). */
+export function clearQuickAccessCache() {
+  cachedQuickAccess = null;
+  cacheEpoch += 1;
+}
+
 /** Contenido del modal de acceso rápido (canciones, artistas, álbumes…). */
 export async function fetchQuickAccess() {
+  const epoch = cacheEpoch;
   const res = await fetch("/api/quick-access");
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || "No se pudo cargar el acceso rápido");
   }
+  if (epoch === cacheEpoch) cachedQuickAccess = data;
   return data;
 }
 

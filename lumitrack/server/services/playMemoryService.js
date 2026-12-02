@@ -120,8 +120,17 @@ function pickGenreFromTags(tags) {
   return null;
 }
 
+/** Cambia en cada reinicio del algoritmo: invalida los enriquecimientos en curso. */
+let resetEpoch = 0;
+
+/** Descarta los enriquecimientos de metadata pendientes (reinicio del algoritmo). */
+export function invalidatePendingEnrichment() {
+  resetEpoch += 1;
+}
+
 /** Enriquece genre/artistId en background sin bloquear la respuesta. */
 async function enrichTrackMetadata(videoId) {
+  const startedEpoch = resetEpoch;
   try {
     const existing = tracksRepo.getByVideoId(videoId);
     if (existing?.genre && existing?.artist_id) return;
@@ -163,6 +172,7 @@ async function enrichTrackMetadata(videoId) {
       }
     }
 
+    if (startedEpoch !== resetEpoch) return;
     tracksRepo.upsert({
       videoId,
       title,

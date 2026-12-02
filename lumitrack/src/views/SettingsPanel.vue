@@ -10,9 +10,16 @@ defineProps({
   applyingProfile: { type: Boolean, default: false },
   fpsCap: { type: Number, default: 30 },
   barCount: { type: Number, default: 100 },
+  /** El modal de confirmación del reinicio está abierto (el switch no persiste). */
+  resetConfirmOpen: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["toggle-fps", "set-profile", "set-setting"]);
+const emit = defineEmits([
+  "toggle-fps",
+  "set-profile",
+  "set-setting",
+  "request-reset",
+]);
 
 const PROFILE_OPTIONS = [
   {
@@ -223,6 +230,47 @@ const BAR_COUNT_OPTIONS = [60, 80, 100];
             {{ value }}
           </option>
         </select>
+      </div>
+    </div>
+
+    <div class="setting-row setting-row--spaced setting-row--danger">
+      <div class="setting-copy">
+        <span class="setting-label">Reiniciar algoritmo</span>
+      </div>
+      <div class="setting-controls">
+        <span class="setting-help">
+          <button
+            class="setting-help-button"
+            type="button"
+            aria-label="Información sobre Reiniciar algoritmo"
+            aria-describedby="reset-setting-description"
+          >
+            i
+          </button>
+          <span
+            id="reset-setting-description"
+            class="setting-tooltip setting-tooltip--wide"
+            role="tooltip"
+          >
+            Al activarla se elimina todo tu historial de música hasta la
+            fecha (escuchadas, BPM y demás datos) y se reinician las
+            recomendaciones de la app, dejándola como si fuera la primera
+            vez de uso. Esta acción no se puede deshacer.
+          </span>
+        </span>
+        <!-- Nunca queda activado: solo abre el modal de confirmación. -->
+        <button
+          class="setting-switch"
+          :class="{ 'is-on': resetConfirmOpen }"
+          type="button"
+          role="switch"
+          aria-label="Reiniciar algoritmo"
+          aria-haspopup="dialog"
+          :aria-checked="resetConfirmOpen"
+          @click="emit('request-reset')"
+        >
+          <span class="setting-switch-thumb"></span>
+        </button>
       </div>
     </div>
   </div>

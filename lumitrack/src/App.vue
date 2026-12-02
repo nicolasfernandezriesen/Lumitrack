@@ -14,12 +14,14 @@ import AlbumDetailModal from "./views/AlbumDetailModal.vue";
 import ArtistDetailModal from "./views/ArtistDetailModal.vue";
 import UpdaterModal from "./views/UpdaterModal.vue";
 import QuickAccessModal from "./views/QuickAccessModal.vue";
+import ConfirmDialog from "./components/ConfirmDialog.vue";
 import { usePlayback } from "./composables/usePlayback.js";
 import { useUiShell } from "./composables/useUiShell.js";
 import { usePerformance } from "./composables/usePerformance.js";
 import { getUpdaterApi } from "./services/updaterClient.js";
 import { fetchSettings, saveSetting } from "./services/settingsApi.js";
 import { recordCollectionPlaySafe } from "./services/quickAccessApi.js";
+import { resetAlgorithm } from "./services/algorithmApi.js";
 import {
   fetchAlbum,
   fetchArtist,
@@ -45,6 +47,9 @@ const updaterApi = getUpdaterApi();
 const isUpdating = ref(false);
 const showFps = ref(false);
 const fps = ref(0);
+/** Modal de confirmación de "Reiniciar algoritmo" (el switch nunca se persiste). */
+const resetConfirmOpen = ref(false);
+const resetting = ref(false);
 let playlistRequestSequence = 0;
 let fpsFrameCount = 0;
 let fpsSampleStartedAt = 0;
@@ -67,20 +72,25 @@ const {
 const toastText = ref("");
 let toastTimer = null;
 
+function showToast(text) {
+  clearTimeout(toastTimer);
+  toastText.value = text;
+  toastTimer = setTimeout(() => {
+    toastText.value = "";
+  }, 4500);
+}
+
 /**
  * Avisos de estado (cargando/errores) cuando ningún panel con búsqueda está
  * visible: p. ej. al elegir un artista en el acceso rápido, que se cierra al instante.
  */
 watch(searchStatus, (text) => {
-  clearTimeout(toastTimer);
   if (!text || searchOpen.value || quickAccessOpen.value) {
+    clearTimeout(toastTimer);
     toastText.value = "";
     return;
   }
-  toastText.value = text;
-  toastTimer = setTimeout(() => {
-    toastText.value = "";
-  }, 4500);
+  showToast(text);
 });
 
 const {
@@ -125,6 +135,7 @@ const {
   removeTrack,
   reorderUpcoming,
   applyCoverPalette,
+  discardActivePlay,
 } = usePlayback({
   getVisualizer: () => visualizerRef.value,
   onVisualFrame,
@@ -426,6 +437,35 @@ async function handleSetSetting(key, value) {
   }
 }
 
+function requestAlgorithmReset() {
+  resetConfirmOpen.value = true;
+}
+
+function cancelAlgorithmReset() {
+  if (resetting.value) return;
+  resetConfirmOpen.value = false;
+}
+
+async function confirmAlgorithmReset() {
+  if (resetting.value) return;
+  resetting.value = true;
+  // La canción que suena no debe registrarse en el historial recién borrado.
+  discardActivePlay();
+  try {
+    await resetAlgorithm();
+    resetConfirmOpen.value = false;
+    // Abre el acceso rápido (cierra los paneles) ya sin historial.
+    setQuickAccessOpen(true);
+    showToast("Algoritmo reiniciado.");
+  } catch (err) {
+    console.error(err);
+    resetConfirmOpen.value = false;
+    showToast("No se pudo reiniciar el algoritmo.");
+  } finally {
+    resetting.value = false;
+  }
+}
+
 async function loadSettings() {
   try {
     const settings = await fetchSettings();
@@ -459,7 +499,7 @@ function onStageClick() {
 /** Hay un modal a pantalla completa (acceso rápido o detalle) abierto. */
 function isModalOpen() {
   return !!document.querySelector(
-    ".quick-access-overlay, .playlist-detail-overlay",
+    ".quick-access-overlay, .playlist-detail-overlay, .confirm-overlay",
   );
 }
 
@@ -666,9 +706,22 @@ onUnmounted(() => {
     :applying-profile="applying"
     :fps-cap="fpsCap"
     :bar-count="barCount"
+    :reset-confirm-open="resetConfirmOpen"
     @toggle-fps="toggleFps"
     @set-profile="handleSetProfile"
     @set-setting="handleSetSetting"
+    @request-reset="requestAlgorithmReset"
+  />
+
+  <ConfirmDialog
+    :open="resetConfirmOpen"
+    title="Reiniciar algoritmo"
+    message="¿Estás seguro de reiniciar el algoritmo? Se eliminará todo tu historial de escuchadas y las recomendaciones volverán a empezar desde cero. Al confirmar esta acción no habrá manera de deshacerla."
+    confirm-label="Confirmar"
+    cancel-label="Cancelar"
+    :busy="resetting"
+    @confirm="confirmAlgorithmReset"
+    @cancel="cancelAlgorithmReset"
   />
 
   <div v-if="showFps" id="fps-counter" aria-label="Fotogramas por segundo">

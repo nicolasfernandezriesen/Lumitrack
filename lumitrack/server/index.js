@@ -7,6 +7,7 @@ import streamRoutes from "./routes/streamRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
 import playMemoryRoutes from "./routes/playMemoryRoutes.js";
 import quickAccessRoutes from "./routes/quickAccessRoutes.js";
+import algorithmRoutes from "./routes/algorithmRoutes.js";
 import { warmQuickAccess } from "./services/quickAccessService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +22,7 @@ app.use("/api", streamRoutes);
 app.use("/api", settingsRoutes);
 app.use("/api", playMemoryRoutes);
 app.use("/api", quickAccessRoutes);
+app.use("/api", algorithmRoutes);
 
 /** Build de Vite (dist/), también si electron-builder la desempaqueta fuera del asar. */
 function publicDir() {

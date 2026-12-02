@@ -9,7 +9,10 @@ import {
   useCatalogSearch,
 } from "../composables/useCatalogSearch.js";
 import { useContextMenu } from "../composables/useContextMenu.js";
-import { fetchQuickAccess } from "../services/quickAccessApi.js";
+import {
+  fetchQuickAccess,
+  getCachedQuickAccess,
+} from "../services/quickAccessApi.js";
 import "../styles/views/quick-access-modal.css";
 
 const props = defineProps({
@@ -36,10 +39,7 @@ const emit = defineEmits([
 
 const PREVIEW_COUNT = 5;
 
-/** Última respuesta: al reabrir se muestra al instante y se refresca. */
-let cachedData = null;
-
-const data = shallowRef(cachedData);
+const data = shallowRef(getCachedQuickAccess());
 const loading = ref(false);
 const error = ref("");
 const searchInput = ref(null);
@@ -81,7 +81,6 @@ async function load() {
   try {
     const next = await fetchQuickAccess();
     if (sequence !== loadSequence) return;
-    cachedData = next;
     data.value = next;
   } catch (err) {
     if (sequence !== loadSequence) return;
@@ -148,7 +147,7 @@ watch(
       return;
     }
     resetSearch();
-    data.value = cachedData;
+    data.value = getCachedQuickAccess();
     void load();
     await nextTick();
     searchInput.value?.focus();
