@@ -7,6 +7,13 @@ import {
   bindUpdaterIpc,
   startBackgroundUpdateCheck,
 } from "./updater.js";
+import {
+  applyMode,
+  centeredOn,
+  MIN_SIZE,
+  resolveWindowPlacement,
+  trackWindowState,
+} from "./windowState.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(__dirname, "preload.cjs");
@@ -50,7 +57,9 @@ async function boot() {
   // el usuario no marca "Mantener mi información personal".
   process.env.LUMITRACK_DATA_DIR = path.join(app.getPath("userData"), "data");
 
-  const splash = createSplash();
+  // El splash aparece en el monitor donde se abrirá la app.
+  const splashPlacement = await resolveWindowPlacement();
+  const splash = createSplash(splashPlacement.display);
   const splashApi = bindSplash(splash);
   let opened = false;
 
@@ -86,7 +95,12 @@ async function boot() {
     // origen de perfil guardado. Nunca debe bloquear ni romper el arranque.
     await maybeAutoDetectPerfProfile();
 
-    mainWindow = createMainWindow();
+    // Consulta a Windows qué monitores hay conectados y dónde debe abrir.
+    splashApi.setStatus("Verificando pantalla");
+    const placement = await resolveWindowPlacement();
+    console.log(`[window] ${placement.reason}; modo ${placement.mode}`);
+
+    mainWindow = createMainWindow(placement);
     attachUpdaterWindow(mainWindow);
 
     mainWindow.webContents.on("did-fail-load", (_event, _code, description) => {
@@ -185,11 +199,12 @@ function windowOptions(extra = {}) {
   };
 }
 
-function createSplash() {
+function createSplash(display) {
   const splash = new BrowserWindow(
     windowOptions({
       width: 480,
       height: 300,
+      ...(display ? centeredOn(display, 480, 300) : {}),
       resizable: false,
       maximizable: false,
       minimizable: false,
@@ -252,14 +267,18 @@ function bindSplash(splash) {
   };
 }
 
-function createMainWindow() {
-  return new BrowserWindow(
+function createMainWindow(placement) {
+  const win = new BrowserWindow(
     windowOptions({
-      width: 1280,
-      height: 800,
-      minWidth: 960,
-      minHeight: 640,
+      ...placement.bounds,
+      minWidth: MIN_SIZE.width,
+      minHeight: MIN_SIZE.height,
       show: false,
+      // Sin x/y (monitor ausente o primer arranque): centrada en el monitor elegido.
+      ...(placement.bounds.x === undefined ? centeredOn(placement.display, placement.bounds.width, placement.bounds.height) : {}),
     }),
   );
+  applyMode(win, placement.mode);
+  trackWindowState(win, placement.mode);
+  return win;
 }

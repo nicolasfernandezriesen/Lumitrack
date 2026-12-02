@@ -164,12 +164,12 @@ export function usePlayback({ getVisualizer, onVisualFrame }) {
     await playTrack(playlist.snapshot().current || tagged);
   }
 
-  async function handlePlaylistSelected(tracks, startIndex = 0) {
+  async function handlePlaylistSelected(tracks, startIndex = 0, options = {}) {
     const seed = tracks?.[startIndex];
     if (!seed?.videoId) return;
     autoAdvanceToken += 1;
     finalizeActivePlay({ reason: "replaced" });
-    await playlist.playPlaylist(tracks, startIndex);
+    await playlist.playPlaylist(tracks, startIndex, options);
     setPlaylistOpen(true);
     await playTrack(playlist.snapshot().current || seed);
   }
@@ -291,6 +291,10 @@ export function usePlayback({ getVisualizer, onVisualFrame }) {
     }
   }
 
+  function reorderUpcoming(fromIndex, toIndex) {
+    return playlist?.reorderUpcoming(fromIndex, toIndex);
+  }
+
   onMounted(() => {
     playlist = createPlaylistController();
     bindPlaylist(playlist);
@@ -355,6 +359,7 @@ export function usePlayback({ getVisualizer, onVisualFrame }) {
     setVolume,
     seek,
     removeTrack,
+    reorderUpcoming,
     applyCoverPalette,
   };
 }

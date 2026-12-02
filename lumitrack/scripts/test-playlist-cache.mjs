@@ -21,7 +21,7 @@ const originalGetPlaylist = YTMusic.prototype.getPlaylist;
 const originalGetPlaylistVideos = YTMusic.prototype.getPlaylistVideos;
 const originalSearchPlaylists = YTMusic.prototype.searchPlaylists;
 const originalGetArtist = YTMusic.prototype.getArtist;
-const originalGetArtistSongs = YTMusic.prototype.getArtistSongs;
+const originalConstructRequest = YTMusic.prototype.constructRequest;
 try {
   YTMusic.prototype.initialize = async function initialize() {};
   YTMusic.prototype.getPlaylist = async (playlistId) => ({
@@ -55,24 +55,101 @@ try {
       { url: "https://images.example/artist-small", width: 60, height: 60 },
       { url: "https://images.example/artist-large", width: 544, height: 544 },
     ],
-    topSongs: artistId === "UCemptytop"
-      ? []
-      : Array.from({ length: 12 }, (_, index) => ({
-      videoId: `ar${String(index).padStart(9, "0")}`,
-      name: `Éxito ${index + 1}`,
-      artist: { name: "Artista de prueba" },
-      album: { name: "Álbum de prueba" },
+    // Preview realista del shelf (~5). No debe limitar la playlist.
+    topSongs: Array.from({ length: 5 }, (_, index) => ({
+      videoId: `tp${String(index).padStart(9, "0")}`,
+      name: `Preview ${index + 1}`,
+      artist: { name: "Artista de prueba", artistId },
+      album: { name: "Álbum preview" },
       duration: 180,
-      })),
+    })),
   });
-  YTMusic.prototype.getArtistSongs = async () => [
-    {
-      videoId: "fb000000001",
-      name: "Canción alternativa",
-      artist: { name: "Artista de prueba" },
-      duration: 180,
-    },
-  ];
+  YTMusic.prototype.constructRequest = async (_endpoint, body = {}) => {
+    const browseId = body.browseId || "";
+    if (browseId === "UCemptycatalog") {
+      return { contents: {} };
+    }
+    if (browseId.startsWith("UC")) {
+      return {
+        contents: {
+          musicShelfRenderer: {
+            title: {
+              runs: [
+                {
+                  text: "Top songs",
+                  navigationEndpoint: {
+                    browseEndpoint: { browseId: "VLtestsongs" },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      };
+    }
+    if (browseId === "VLtestsongs") {
+      return {
+        contents: {
+          musicPlaylistShelfRenderer: {
+            contents: Array.from({ length: 45 }, (_, index) => ({
+              musicResponsiveListItemRenderer: {
+                playlistItemData: {
+                  videoId: `ar${String(index).padStart(9, "0")}`,
+                },
+                flexColumns: [
+                  {
+                    musicResponsiveListItemFlexColumnRenderer: {
+                      text: {
+                        runs: [
+                          {
+                            text: `Éxito ${index + 1}`,
+                            navigationEndpoint: {
+                              watchEndpoint: {
+                                videoId: `ar${String(index).padStart(9, "0")}`,
+                              },
+                            },
+                          },
+                          {
+                            text: "Álbum de prueba",
+                            navigationEndpoint: {
+                              browseEndpoint: {
+                                browseId: "MPREb_testalbum",
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                ],
+                fixedColumns: [
+                  {
+                    musicResponsiveListItemFixedColumnRenderer: {
+                      text: { runs: [{ text: "3:00" }] },
+                    },
+                  },
+                ],
+                thumbnail: {
+                  musicThumbnailRenderer: {
+                    thumbnail: {
+                      thumbnails: [
+                        {
+                          url: "https://images.example/song",
+                          width: 60,
+                          height: 60,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            })),
+          },
+        },
+      };
+    }
+    return {};
+  };
 
   const searchResults = await searchTracks("prueba", 12, "playlist");
   assert.equal(searchResults[0].creator, "Creador de prueba");
@@ -93,16 +170,23 @@ try {
     "https://images.example/artist-large",
     "usa la miniatura original de mayor resolución",
   );
-  assert.equal(artistDetails.tracks.length, 10, "limita éxitos a diez canciones");
+  assert.equal(
+    artistDetails.tracks.length,
+    45,
+    "usa la playlist Top songs expandida, no el preview de 5",
+  );
   assert.equal(artistDetails.tracks[0].title, "Éxito 1");
+  assert.equal(artistDetails.tracks[19].title, "Éxito 20");
+  assert.equal(artistDetails.tracks[44].title, "Éxito 45");
   assert.equal(artistDetails.tracks[0].album, "Álbum de prueba");
+  assert.equal(artistDetails.tracks[0].artistId, "UCtestartist");
 
-  const artistFallback = await getArtistDetails("UCemptytop");
-  assert.equal(artistFallback.tracks.length, 1);
+  const artistFallback = await getArtistDetails("UCemptycatalog");
+  assert.equal(artistFallback.tracks.length, 5);
   assert.equal(
     artistFallback.tracks[0].title,
-    "Canción alternativa",
-    "usa el catálogo de canciones del artista si no hay éxitos destacados",
+    "Preview 1",
+    "usa topSongs solo si no hay playlist Top songs",
   );
 
   const playlistDetails = await getPlaylistDetails(
@@ -132,7 +216,7 @@ try {
   YTMusic.prototype.getPlaylistVideos = originalGetPlaylistVideos;
   YTMusic.prototype.searchPlaylists = originalSearchPlaylists;
   YTMusic.prototype.getArtist = originalGetArtist;
-  YTMusic.prototype.getArtistSongs = originalGetArtistSongs;
+  YTMusic.prototype.constructRequest = originalConstructRequest;
 }
 
 // --- audioCache: historial + actual + next (defaults = preset alto: hist 4, prefetch 2) ---

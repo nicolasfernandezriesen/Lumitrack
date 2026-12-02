@@ -40,7 +40,7 @@
   margin: 0 0 12px;
 }
 
-#search-input {
+.search-input {
   width: 100%;
   padding: 10px 12px;
   border-radius: 8px;
@@ -51,15 +51,15 @@
   font-size: 0.85rem;
   margin-bottom: 10px;
 }
-#search-input::placeholder {
+.search-input::placeholder {
   color: var(--fg-dim);
 }
-#search-input:focus {
+.search-input:focus {
   outline: none;
   border-color: rgba(255, 255, 255, 0.3);
 }
 
-#search-filters {
+.search-filters {
   display: flex;
   gap: 5px;
   margin: 0 0 8px;
@@ -95,7 +95,7 @@
   outline-offset: 2px;
 }
 
-#results-list {
+.results-list {
   max-height: 320px;
   min-height: 0;
   flex: 1 1 auto;
@@ -105,10 +105,10 @@
   gap: 4px;
   margin-bottom: 4px;
 }
-#results-list::-webkit-scrollbar {
+.results-list::-webkit-scrollbar {
   width: 6px;
 }
-#results-list::-webkit-scrollbar-thumb {
+.results-list::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.15);
   border-radius: 3px;
 }
@@ -164,7 +164,8 @@
 
 .search-context-menu {
   position: fixed;
-  z-index: 30;
+  /* Por encima de los modales (acceso rápido 35, detalle 50). */
+  z-index: 55;
   width: max-content;
   min-width: 190px;
   max-width: calc(100vw - 16px);
@@ -207,7 +208,7 @@
   background: rgba(18, 18, 22, 0.92);
 }
 
-#search-status {
+.search-status {
   font-size: 0.72rem;
   color: var(--fg-dim);
   min-height: 1em;

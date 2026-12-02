@@ -39,6 +39,8 @@ export function createPlaylistController() {
   let refillToken = 0;
   let syncTimer = null;
   let syncToken = 0;
+  /** Si true, no rellena con radio/relacionados (p. ej. playlist de artista). */
+  let suppressRelatedRefill = false;
   /** @type {((snapshot: object) => void) | null} */
   let onChange = null;
 
@@ -142,6 +144,7 @@ export function createPlaylistController() {
   }
 
   async function refillUpcoming(seedTrack) {
+    if (suppressRelatedRefill) return;
     if (playlistUpcomingCounts.size) return;
     const token = ++refillToken;
     const seed = seedTrack || current;
@@ -178,6 +181,7 @@ export function createPlaylistController() {
   async function playFromSelection(track) {
     if (!track?.videoId) return snapshot();
     const selected = withSource(track, track.source || "manual");
+    suppressRelatedRefill = false;
 
     const historyIndex = history.findIndex(
       (queued) => isSameTrack(queued, selected),
@@ -240,8 +244,13 @@ export function createPlaylistController() {
     return snapshot();
   }
 
-  /** Reproduce una playlist completa desde la pista seleccionada. */
-  async function playPlaylist(tracks, startIndex = 0) {
+  /**
+   * Reproduce una playlist completa desde la pista seleccionada.
+   * @param {object[]} tracks
+   * @param {number} startIndex
+   * @param {{ suppressRelatedRefill?: boolean }} [options]
+   */
+  async function playPlaylist(tracks, startIndex = 0, options = {}) {
     if (!Array.isArray(tracks) || !Number.isInteger(startIndex)) {
       return snapshot();
     }
@@ -257,13 +266,14 @@ export function createPlaylistController() {
               track.playlistEntryId ||
               `${startIndex + index}:${track.videoId}`,
           },
-          "playlist",
+          track.source || "playlist",
         );
       })
       .filter(Boolean);
     const selected = playlistTracks[0];
     if (!selected) return snapshot();
 
+    suppressRelatedRefill = Boolean(options.suppressRelatedRefill);
     playlistTrackIds.clear();
     resetSessionPenalty();
     for (const track of playlistTracks) {
@@ -298,6 +308,28 @@ export function createPlaylistController() {
     refreshPlaylistUpcoming();
     emit({ urgent: true });
     if (upcoming.length < maxUpcoming) void refillUpcoming(current);
+    return snapshot();
+  }
+
+  function reorderUpcoming(fromIndex, toIndex) {
+    if (
+      !Number.isInteger(fromIndex) ||
+      !Number.isInteger(toIndex) ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= upcoming.length ||
+      toIndex >= upcoming.length ||
+      fromIndex === toIndex
+    ) {
+      return snapshot();
+    }
+
+    const reordered = upcoming.slice();
+    const [track] = reordered.splice(fromIndex, 1);
+    reordered.splice(toIndex, 0, track);
+    upcoming = reordered;
+    refreshPlaylistUpcoming();
+    emit();
     return snapshot();
   }
 
@@ -413,6 +445,7 @@ export function createPlaylistController() {
     playFromSelection,
     playPlaylist,
     playNext,
+    reorderUpcoming,
     removeTrack,
     goNext,
     goPrevious,

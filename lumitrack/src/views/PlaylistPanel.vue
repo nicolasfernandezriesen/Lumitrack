@@ -8,13 +8,18 @@ const props = defineProps({
   upcoming: { type: Array, default: () => [] },
 });
 
-const emit = defineEmits(["play-track", "remove", "close"]);
+const emit = defineEmits(["play-track", "remove", "reorder", "close"]);
 
 const listEl = ref(null);
 const panelEl = ref(null);
 const contextMenu = ref(null);
+const previewUpcoming = ref(null);
+const dragState = ref(null);
 
 const historyTracks = computed(() => props.history.slice().reverse());
+const displayedUpcoming = computed(
+  () => previewUpcoming.value || props.upcoming,
+);
 const isEmpty = computed(
   () => !props.history.length && !props.upcoming.length,
 );
@@ -67,6 +72,111 @@ function onDocumentPointerDown(event) {
   closeContextMenu();
 }
 
+function trackIdentity(track) {
+  return track?.playlistEntryId || track?.videoId;
+}
+
+function onUpcomingPointerDown(event, index, track) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.currentTarget.setPointerCapture(event.pointerId);
+  dragState.value = {
+    pointerId: event.pointerId,
+    trackId: trackIdentity(track),
+    track,
+    fromIndex: index,
+    startX: event.clientX,
+    startY: event.clientY,
+    x: event.clientX,
+    y: event.clientY,
+    active: false,
+  };
+}
+
+function onUpcomingPointerMove(event) {
+  const drag = dragState.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+
+  if (!drag.active) {
+    const movedX = Math.abs(event.clientX - drag.startX);
+    const movedY = Math.abs(event.clientY - drag.startY);
+    if (movedX < 4 && movedY < 4) return;
+    drag.active = true;
+    previewUpcoming.value = props.upcoming.slice();
+  }
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+
+  const target = document
+    .elementFromPoint(event.clientX, event.clientY)
+    ?.closest("[data-upcoming-index]");
+  if (!target) return;
+
+  const fromIndex = previewUpcoming.value.findIndex(
+    (track) => trackIdentity(track) === drag.trackId,
+  );
+  const targetIndex = Number(target.dataset.upcomingIndex);
+  if (fromIndex < 0 || !Number.isInteger(targetIndex)) return;
+
+  const rect = target.getBoundingClientRect();
+  const insertionIndex =
+    targetIndex + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
+  const toIndex = Math.max(
+    0,
+    Math.min(
+      previewUpcoming.value.length - 1,
+      insertionIndex - (fromIndex < insertionIndex ? 1 : 0),
+    ),
+  );
+  if (fromIndex === toIndex) return;
+
+  const reordered = previewUpcoming.value.slice();
+  const [track] = reordered.splice(fromIndex, 1);
+  reordered.splice(toIndex, 0, track);
+  previewUpcoming.value = reordered;
+}
+
+function dragPreviewStyle() {
+  const drag = dragState.value;
+  if (!drag) return {};
+  return {
+    left: `${Math.max(8, Math.min(drag.x + 12, window.innerWidth - 228))}px`,
+    top: `${Math.max(8, Math.min(drag.y + 12, window.innerHeight - 60))}px`,
+  };
+}
+
+function finishUpcomingDrag(event, cancelled = false) {
+  const drag = dragState.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+
+  if (!cancelled && drag.active) {
+    const toIndex = previewUpcoming.value.findIndex(
+      (track) => trackIdentity(track) === drag.trackId,
+    );
+    if (toIndex >= 0 && toIndex !== drag.fromIndex) {
+      emit("reorder", drag.fromIndex, toIndex);
+    }
+  }
+
+  previewUpcoming.value = null;
+  dragState.value = null;
+}
+
+function onUpcomingKeyDown(event, index) {
+  const toIndex =
+    event.key === "ArrowUp"
+      ? index - 1
+      : event.key === "ArrowDown"
+        ? index + 1
+        : index;
+  if (toIndex === index) return;
+  event.preventDefault();
+  if (toIndex >= 0 && toIndex < props.upcoming.length) {
+    emit("reorder", index, toIndex);
+  }
+}
+
 function onKeyDown(event) {
   if (event.key === "Escape") closeContextMenu();
 }
@@ -81,6 +191,14 @@ watch(
 watch(
   () => [props.history, props.upcoming],
   () => closeContextMenu(),
+);
+
+watch(
+  () => props.upcoming,
+  () => {
+    previewUpcoming.value = null;
+    dragState.value = null;
+  },
 );
 
 onMounted(() => {
@@ -157,13 +275,28 @@ defineExpose({ listEl, panelEl });
       <template v-if="upcoming.length">
         <li class="playlist-section-heading">A continuación</li>
         <li
-          v-for="(track, index) in upcoming"
-          :key="`u-${track.videoId}-${index}`"
+          v-for="(track, index) in displayedUpcoming"
+          :key="trackIdentity(track)"
           class="playlist-item"
+          :class="{
+            'is-dragging':
+              dragState?.active && trackIdentity(track) === dragState.trackId,
+          }"
+          :data-upcoming-index="index"
+          @pointermove="onUpcomingPointerMove"
+          @pointerup="finishUpcomingDrag"
+          @pointercancel="(event) => finishUpcomingDrag(event, true)"
         >
-          <span class="playlist-item-number">{{
-            String(index + 1).padStart(2, "0")
-          }}</span>
+          <button
+            type="button"
+            class="playlist-item-number playlist-item-reorder"
+            :aria-label="`Reordenar ${track.title || 'canción'}`"
+            title="Arrastrar para reordenar"
+            @pointerdown="onUpcomingPointerDown($event, index, track)"
+            @keydown="onUpcomingKeyDown($event, index)"
+          >
+            {{ String(index + 1).padStart(2, "0") }}
+          </button>
           <button
             type="button"
             class="playlist-item-cover-button"
@@ -206,6 +339,15 @@ defineExpose({ listEl, panelEl });
   </div>
 
   <Teleport to="body">
+    <div
+      v-if="dragState?.active"
+      class="playlist-drag-preview"
+      :style="dragPreviewStyle()"
+      aria-hidden="true"
+    >
+      <img :src="dragState.track.thumbnail || ''" alt="">
+      <span>{{ dragState.track.title || "Sin título" }}</span>
+    </div>
     <div
       v-if="contextMenu"
       class="playlist-context-menu"

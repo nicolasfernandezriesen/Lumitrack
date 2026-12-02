@@ -6,6 +6,8 @@ import searchRoutes from "./routes/searchRoutes.js";
 import streamRoutes from "./routes/streamRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
 import playMemoryRoutes from "./routes/playMemoryRoutes.js";
+import quickAccessRoutes from "./routes/quickAccessRoutes.js";
+import { warmQuickAccess } from "./services/quickAccessService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOST = "127.0.0.1";
@@ -18,6 +20,7 @@ app.use("/api", searchRoutes);
 app.use("/api", streamRoutes);
 app.use("/api", settingsRoutes);
 app.use("/api", playMemoryRoutes);
+app.use("/api", quickAccessRoutes);
 
 /** Build de Vite (dist/), también si electron-builder la desempaqueta fuera del asar. */
 function publicDir() {
@@ -44,6 +47,7 @@ export function startServer({ port } = {}) {
       const url = `http://${HOST}:${actual}`;
       console.log(`\n  Lumitrack corriendo en ${url}\n`);
       resolve({ server, url, port: actual });
+      warmQuickAccess();
     });
     server.on("error", reject);
   });

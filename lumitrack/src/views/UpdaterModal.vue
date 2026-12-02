@@ -5,6 +5,7 @@ import "../styles/views/updater-modal.css";
 const props = defineProps({
   api: { type: Object, required: true },
 });
+const emit = defineEmits(["update-status"]);
 
 const HIGHLIGHT_ICONS = ["✦", "♪", "◈"];
 const INSTALL_COUNTDOWN_SEC = 5;
@@ -80,12 +81,14 @@ async function dismiss() {
 async function startDownload() {
   if (busy.value) return;
   busy.value = true;
+  emit("update-status", true);
   try {
     // Do not close/reset mode here: download completion races with
     // updater:status (shouldShowInstallModal). sync() owns the install modal.
     await props.api.download();
   } catch (err) {
     console.error("Download update failed:", err);
+    emit("update-status", false);
   } finally {
     busy.value = false;
   }

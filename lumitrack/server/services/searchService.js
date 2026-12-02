@@ -157,7 +157,160 @@ export async function getAlbumDetails(albumId) {
   };
 }
 
-/** Devuelve el perfil del artista y sus canciones más populares. */
+/**
+ * Tope de canciones del artista para armar la playlist.
+ * La playlist "Top songs" de YTM suele devolver ~100 en un solo browse.
+ */
+const ARTIST_PLAYLIST_LIMIT = 100;
+
+/**
+ * ytmusic-api.getArtistSongs() está roto: pide una continuation inválida y
+ * responde 400, descartando la primera página. En su lugar abrimos el
+ * browseId de la playlist "Top songs" del artista (mismo orden de
+ * popularidad que el preview) sin continuation.
+ */
+async function fetchArtistPopularSongs(ytmusic, artistId, artistName) {
+  const artistData = await ytmusic.constructRequest("browse", {
+    browseId: artistId,
+  });
+  const endpoint = findArtistSongsBrowseEndpoint(artistData);
+  if (!endpoint?.browseId) return [];
+
+  const body = { browseId: endpoint.browseId };
+  if (endpoint.params) body.params = endpoint.params;
+  const songsData = await ytmusic.constructRequest("browse", body);
+  return parseArtistPlaylistSongItems(songsData, {
+    artistId,
+    name: artistName || "",
+  });
+}
+
+/** Localiza el browseEndpoint de la shelf Top songs / Songs del artista. */
+function findArtistSongsBrowseEndpoint(data) {
+  const shelves = collectByKey(data, "musicShelfRenderer");
+  for (const shelf of shelves) {
+    const fromTitle = shelf.title?.runs?.find(
+      (run) => run?.navigationEndpoint?.browseEndpoint?.browseId,
+    )?.navigationEndpoint?.browseEndpoint;
+    const fromBottom = shelf.bottomEndpoint?.browseEndpoint;
+    const endpoint = fromTitle || fromBottom;
+    if (endpoint?.browseId) return endpoint;
+  }
+  return null;
+}
+
+/** Extrae canciones de la respuesta browse de la playlist Top songs. */
+function parseArtistPlaylistSongItems(data, artistBasic) {
+  const renderers = collectByKey(data, "musicResponsiveListItemRenderer");
+  const songs = [];
+  for (const item of renderers) {
+    const videoId =
+      item.playlistItemData?.videoId ||
+      findWatchVideoId(item) ||
+      "";
+    if (!VIDEO_ID_RE.test(videoId)) continue;
+
+    const flexRuns = flattenRuns(item.flexColumns);
+    const titleRun =
+      flexRuns.find((run) => run?.navigationEndpoint?.watchEndpoint?.videoId) ||
+      flexRuns[0];
+    const albumRun = flexRuns.find((run) =>
+      String(run?.navigationEndpoint?.browseEndpoint?.browseId || "").startsWith(
+        "MPRE",
+      ),
+    );
+    const durationRun = flattenRuns(item.fixedColumns).find((run) =>
+      /^\d+:\d+/.test(String(run?.text || "").trim()),
+    );
+
+    songs.push({
+      videoId,
+      name: typeof titleRun?.text === "string" ? titleRun.text : "Sin título",
+      artist: {
+        artistId: artistBasic.artistId || null,
+        name: artistBasic.name || "",
+      },
+      album: albumRun?.text
+        ? {
+            name: albumRun.text,
+            albumId: albumRun.navigationEndpoint?.browseEndpoint?.browseId || "",
+          }
+        : null,
+      duration: parseDurationText(durationRun?.text),
+      thumbnails: collectThumbnails(item),
+    });
+  }
+  return songs;
+}
+
+function collectByKey(node, key, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (Object.prototype.hasOwnProperty.call(node, key)) {
+    out.push(node[key]);
+  }
+  if (Array.isArray(node)) {
+    for (const value of node) collectByKey(value, key, out);
+  } else {
+    for (const value of Object.values(node)) collectByKey(value, key, out);
+  }
+  return out;
+}
+
+function flattenRuns(node, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node.runs)) out.push(...node.runs);
+  if (Array.isArray(node)) {
+    for (const value of node) flattenRuns(value, out);
+  } else {
+    for (const value of Object.values(node)) flattenRuns(value, out);
+  }
+  return out;
+}
+
+function findWatchVideoId(node) {
+  if (!node || typeof node !== "object") return "";
+  const direct = node.watchEndpoint?.videoId;
+  if (typeof direct === "string" && VIDEO_ID_RE.test(direct)) return direct;
+  if (Array.isArray(node)) {
+    for (const value of node) {
+      const found = findWatchVideoId(value);
+      if (found) return found;
+    }
+    return "";
+  }
+  for (const value of Object.values(node)) {
+    const found = findWatchVideoId(value);
+    if (found) return found;
+  }
+  return "";
+}
+
+function collectThumbnails(node) {
+  const buckets = collectByKey(node, "thumbnails");
+  for (const bucket of buckets) {
+    if (
+      Array.isArray(bucket) &&
+      bucket.some((thumb) => typeof thumb?.url === "string")
+    ) {
+      return bucket;
+    }
+  }
+  return [];
+}
+
+function parseDurationText(text) {
+  if (typeof text !== "string") return null;
+  const parts = text
+    .trim()
+    .split(":")
+    .map((part) => Number(part));
+  if (!parts.length || parts.some((part) => !Number.isFinite(part))) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+/** Devuelve el perfil del artista y su playlist por popularidad (como YTM). */
 export async function getArtistDetails(artistId) {
   const id = typeof artistId === "string" ? artistId.trim() : "";
   if (!id) throw new Error("artistId inválido");
@@ -166,17 +319,42 @@ export async function getArtistDetails(artistId) {
   const artist = await ytmusic.getArtist(id);
   if (!artist) throw new Error("No se encontró el artista.");
 
-  const popularSongs = Array.isArray(artist.topSongs) ? artist.topSongs : [];
-  const sourceTracks = popularSongs.length
-    ? popularSongs
-    : await ytmusic.getArtistSongs(id);
-  const tracks = sourceTracks
-    .map((song) => ({
+  let artistSongs = [];
+  try {
+    artistSongs = await fetchArtistPopularSongs(
+      ytmusic,
+      id,
+      artist.name || "",
+    );
+  } catch (err) {
+    console.error(
+      "No se pudo abrir la playlist Top songs del artista:",
+      err.message,
+    );
+  }
+
+  // Fuente primaria: playlist Top songs (~100, orden popularidad).
+  // topSongs (~5) solo si el browse expandido falla.
+  const sourceTracks = artistSongs.length
+    ? artistSongs
+    : Array.isArray(artist.topSongs)
+      ? artist.topSongs
+      : [];
+
+  const tracks = [];
+  const seen = new Set();
+  for (const song of sourceTracks) {
+    const track = {
       ...normalizeSong(song),
       album: song.album?.name || "",
-    }))
-    .filter((track) => VIDEO_ID_RE.test(track.videoId))
-    .slice(0, 10);
+      artistId: pickArtistId(song) || id,
+      source: "artist",
+    };
+    if (!VIDEO_ID_RE.test(track.videoId) || seen.has(track.videoId)) continue;
+    seen.add(track.videoId);
+    tracks.push(track);
+    if (tracks.length >= ARTIST_PLAYLIST_LIMIT) break;
+  }
 
   return {
     type: "artist",
@@ -240,6 +418,84 @@ export async function getRelatedTracks(videoId, { limit = 12, excludeIds = [] } 
   }
 
   return results;
+}
+
+/** Las playlists "RD…" (mixes/radios autogenerados) no se pueden abrir. */
+export function isOpenablePlaylistId(playlistId) {
+  return typeof playlistId === "string" && playlistId !== "" && !playlistId.startsWith("RD");
+}
+
+/**
+ * Portada de YouTube Music normalizada (tendencias, mixes, etc.).
+ * Se usa como respaldo del acceso rápido cuando no hay historial local.
+ * Los álbumes se derivan de las canciones (la portada rara vez trae álbumes).
+ */
+export async function getHomeFeed() {
+  const ytmusic = await getClient();
+  const sections = await ytmusic.getHomeSections();
+
+  const songs = [];
+  const videos = [];
+  const playlists = [];
+  const albums = [];
+  const seen = new Set();
+  const remember = (kind, id) => {
+    const key = `${kind}:${id}`;
+    if (!id || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  };
+
+  for (const section of sections || []) {
+    for (const item of section?.contents || []) {
+      switch (item?.type) {
+        case "SONG": {
+          const track = normalizeSong(item);
+          if (VIDEO_ID_RE.test(track.videoId) && remember("song", track.videoId)) {
+            songs.push(track);
+          }
+          const albumId = item.album?.albumId;
+          if (albumId && remember("album", albumId)) {
+            albums.push({
+              type: "album",
+              albumId,
+              playlistId: "",
+              title: item.album.name || "Sin título",
+              artist: track.artist,
+              year: null,
+              subtitle: track.artist !== "Desconocido" ? track.artist : "Álbum",
+              thumbnail: pickThumbnailCandidates(item)[0] || "",
+            });
+          }
+          break;
+        }
+        case "VIDEO": {
+          const video = normalizeVideo(item);
+          if (VIDEO_ID_RE.test(video.videoId) && remember("video", video.videoId)) {
+            videos.push(video);
+          }
+          break;
+        }
+        case "PLAYLIST": {
+          const playlist = normalizePlaylist(item);
+          // Los mixes/radios de YT ("RD…") no se pueden abrir con getPlaylist (400).
+          if (isOpenablePlaylistId(playlist.playlistId) && remember("playlist", playlist.playlistId)) {
+            playlists.push(playlist);
+          }
+          break;
+        }
+        case "ALBUM": {
+          const album = normalizeAlbum(item);
+          if (remember("album", album.albumId)) albums.push(album);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  }
+
+  return { songs, videos, playlists, albums };
 }
 
 function normalizeSong(song) {

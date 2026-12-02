@@ -62,8 +62,9 @@ router.get("/artist/:artistId", async (req, res) => {
   try {
     const artist = await getArtistDetails(req.params.artistId);
     res.json({ artist });
+    // Solo las primeras: la ventana de playlist prioriza el resto al reproducir.
     if (artist.tracks.length) {
-      prefetch(artist.tracks.map((track) => track.videoId));
+      prefetch(artist.tracks.slice(0, 4).map((track) => track.videoId));
     }
   } catch (err) {
     console.error(err);

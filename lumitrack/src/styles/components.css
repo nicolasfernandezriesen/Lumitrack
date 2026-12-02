@@ -37,3 +37,24 @@
     transform: rotate(360deg);
   }
 }
+
+#app-toast {
+  position: fixed;
+  bottom: 96px;
+  left: 50%;
+  z-index: 60;
+  max-width: min(480px, 90vw);
+  padding: 9px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(18, 18, 22, 0.94);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  color: var(--fg);
+  font-size: 0.8rem;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+body.playlist-open #app-toast {
+  bottom: calc(30dvh + 16px);
+}

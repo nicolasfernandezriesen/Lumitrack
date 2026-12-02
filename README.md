@@ -157,8 +157,8 @@ nada de Express.
 - **Detalles de artistas, álbumes y playlists:** `GET /api/artist/:artistId`,
   `GET /api/album/:albumId` y `GET /api/playlist/:playlistId` obtienen los
   metadatos y canciones desde YouTube Music. Para artistas se usan las canciones
-  destacadas que entrega la librería (hasta diez); si la lista está vacía,
-  Lumitrack consulta el catálogo de canciones del artista y muestra hasta diez.
+  destacadas que entrega la librería (hasta veinte); si la lista está vacía,
+  Lumitrack consulta el catálogo de canciones del artista y muestra hasta veinte.
   La respuesta de artista también inicia el prefetch de audio de esas canciones.
   La API no proporciona biografía ni audiencia mensual. Para álbumes, la
   librería no entrega una duración agregada; Lumitrack suma las duraciones
@@ -214,7 +214,7 @@ emiten eventos. El build queda en `dist/` y Express lo sirve.
   con el mismo acento dinámico que el título.
 - **Filtros de búsqueda:** el filtro **Artista** reproduce con clic
   izquierdo las canciones más populares disponibles del artista (hasta
-  diez); con clic derecho muestra **Ver detalle**, que abre un modal con
+  veinte); con clic derecho muestra **Ver detalle**, que abre un modal con
   su imagen, nombre y canciones destacadas, reproducibles individualmente.
   Los filtros **Álbum** y **Playlist** reproducen su contenido con clic
   izquierdo y ofrecen **Ver detalle** con clic derecho. **Video** reproduce
@@ -251,6 +251,29 @@ emiten eventos. El build queda en `dist/` y Express lo sirve.
 - **Color dinámico:** `colorExtractor.js` muestrea los píxeles de la
   portada en un canvas oculto y calcula un color dominante; `main.js` se
   lo pasa a `visualizer.applyPalette()`, que actualiza las variables CSS.
+- **Acceso rápido:** modal que se abre al iniciar la app y con el botón de
+  casa, a la izquierda de la lupa. Se cierra con la X, haciendo clic afuera,
+  con ESC o al elegir algo para reproducir. Tiene la misma búsqueda y filtros
+  que el panel flotante (al escribir, los resultados reemplazan el contenido) y
+  seis secciones de 5 items: canciones recomendadas y más escuchadas (con "Ver
+  más" a 20, que reutiliza el modal de detalle de playlist), artistas, álbumes,
+  playlists y videos destacados. Las tres primeras posiciones de artistas,
+  álbumes y playlists son lo más escuchado; el resto, recomendaciones.
+  - **Backend:** `GET /api/quick-access` (`quickAccessService.js`). Lo más
+    escuchado sale de SQLite (escuchas completas o de ≥30 s, sin quitadas de
+    cola). Las recomendadas toman las últimas escuchas positivas como semillas,
+    piden relacionadas a YT Music y las rankean con `rankCandidates`
+    (afinidad, features y exploración). Artistas, álbumes, playlists y videos
+    recomendados se buscan a partir de tus artistas top y de los mejor
+    rankeados. Lo recomendado se cachea 10 min (stale-while-revalidate) y se
+    precalienta al arrancar el servidor.
+  - **Sin historial:** cada sección cae a la portada de YT Music, marcada como
+    "Tendencia". Se omiten las playlists `RD…` (mixes de YT) porque la API no
+    puede abrirlas.
+  - **Historial nuevo:** `POST /api/collection-plays` registra playlists y
+    álbumes reproducidos (tabla `collection_plays`, migración 005; las fotos de
+    artistas se cachean en `artist_profiles`). Las canciones usan `play_events`.
+  - **Pruebas:** `node scripts/test-quick-access.mjs` (sin red).
 
 ## Perfiles de rendimiento
 

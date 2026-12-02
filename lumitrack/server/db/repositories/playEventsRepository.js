@@ -152,3 +152,82 @@ export function listRecentForExploration(limit = 40) {
     )
     .all(Math.max(1, Math.min(500, limit)));
 }
+
+/** Reproducción "válida" para rankings: completa o ≥30 s, y no quitada de cola. */
+const VALID_PLAY_SQL = `(pe.completed = 1 OR pe.listened_ms >= 30000)
+  AND pe.source != 'queue_remove'`;
+
+/**
+ * Canciones más escuchadas (reproducciones válidas; desempate: más reciente).
+ * @param {number} [limit]
+ */
+export function getTopTracks(limit = 20) {
+  return getDb()
+    .prepare(
+      `SELECT t.video_id, t.title, t.artist, t.artist_id, t.genre,
+              t.duration_ms, t.thumbnail_url,
+              COUNT(*) AS plays, MAX(pe.started_at) AS last_played
+       FROM play_events pe
+       JOIN tracks t ON t.video_id = pe.video_id
+       WHERE ${VALID_PLAY_SQL}
+       GROUP BY pe.video_id
+       ORDER BY plays DESC, last_played DESC
+       LIMIT ?`,
+    )
+    .all(Math.max(1, Math.min(100, limit)));
+}
+
+/**
+ * Artistas más escuchados (agrupados por nombre; artist_id si se conoce).
+ * @param {number} [limit]
+ */
+export function getTopArtists(limit = 5) {
+  return getDb()
+    .prepare(
+      `SELECT MAX(t.artist) AS artist, MAX(t.artist_id) AS artist_id,
+              COUNT(*) AS plays, MAX(pe.started_at) AS last_played
+       FROM play_events pe
+       JOIN tracks t ON t.video_id = pe.video_id
+       WHERE ${VALID_PLAY_SQL}
+         AND t.artist IS NOT NULL
+         AND TRIM(t.artist) != ''
+         AND LOWER(t.artist) != 'desconocido'
+       GROUP BY LOWER(TRIM(t.artist))
+       ORDER BY plays DESC, last_played DESC
+       LIMIT ?`,
+    )
+    .all(Math.max(1, Math.min(50, limit)));
+}
+
+/**
+ * Semillas para recomendar: últimas escuchas positivas distintas.
+ * @param {number} [limit]
+ */
+export function getRecentPositiveSeeds(limit = 5) {
+  return getDb()
+    .prepare(
+      `SELECT pe.video_id, MAX(pe.started_at) AS last_played
+       FROM play_events pe
+       WHERE pe.signal = 'positive' AND pe.source != 'queue_remove'
+       GROUP BY pe.video_id
+       ORDER BY last_played DESC
+       LIMIT ?`,
+    )
+    .all(Math.max(1, Math.min(50, limit)));
+}
+
+/**
+ * videoIds reproducidos recientemente (para no recomendar lo ya escuchado).
+ * @param {number} [limit]
+ */
+export function getRecentVideoIds(limit = 60) {
+  return getDb()
+    .prepare(
+      `SELECT video_id FROM play_events
+       GROUP BY video_id
+       ORDER BY MAX(started_at) DESC
+       LIMIT ?`,
+    )
+    .all(Math.max(1, Math.min(500, limit)))
+    .map((row) => row.video_id);
+}

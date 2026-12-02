@@ -13,11 +13,13 @@ import PlaylistDetailModal from "./views/PlaylistDetailModal.vue";
 import AlbumDetailModal from "./views/AlbumDetailModal.vue";
 import ArtistDetailModal from "./views/ArtistDetailModal.vue";
 import UpdaterModal from "./views/UpdaterModal.vue";
+import QuickAccessModal from "./views/QuickAccessModal.vue";
 import { usePlayback } from "./composables/usePlayback.js";
 import { useUiShell } from "./composables/useUiShell.js";
 import { usePerformance } from "./composables/usePerformance.js";
 import { getUpdaterApi } from "./services/updaterClient.js";
 import { fetchSettings, saveSetting } from "./services/settingsApi.js";
+import { recordCollectionPlaySafe } from "./services/quickAccessApi.js";
 import {
   fetchAlbum,
   fetchArtist,
@@ -40,6 +42,7 @@ const artistDetail = ref(null);
 const artistDetailLoading = ref(false);
 const artistDetailError = ref("");
 const updaterApi = getUpdaterApi();
+const isUpdating = ref(false);
 const showFps = ref(false);
 const fps = ref(0);
 let playlistRequestSequence = 0;
@@ -50,13 +53,35 @@ const {
   searchOpen,
   settingsOpen,
   playlistOpen,
+  quickAccessOpen,
   searchStatus,
   toggleSearch,
   toggleSettings,
   togglePlaylist,
+  toggleQuickAccess,
+  setQuickAccessOpen,
   setPlaylistOpen,
   setSearchStatus,
 } = useUiShell();
+
+const toastText = ref("");
+let toastTimer = null;
+
+/**
+ * Avisos de estado (cargando/errores) cuando ningún panel con búsqueda está
+ * visible: p. ej. al elegir un artista en el acceso rápido, que se cierra al instante.
+ */
+watch(searchStatus, (text) => {
+  clearTimeout(toastTimer);
+  if (!text || searchOpen.value || quickAccessOpen.value) {
+    toastText.value = "";
+    return;
+  }
+  toastText.value = text;
+  toastTimer = setTimeout(() => {
+    toastText.value = "";
+  }, 4500);
+});
 
 const {
   barCount,
@@ -98,6 +123,7 @@ const {
   setVolume,
   seek,
   removeTrack,
+  reorderUpcoming,
   applyCoverPalette,
 } = usePlayback({
   getVisualizer: () => visualizerRef.value,
@@ -121,6 +147,13 @@ async function handlePlaylistSelected(playlist) {
       throw new Error("La playlist no contiene canciones disponibles.");
     }
     setSearchStatus("");
+    recordCollectionPlaySafe({
+      type: "playlist",
+      id: playlist.playlistId,
+      title: details.title || playlist.title,
+      creator: details.creator || playlist.creator,
+      thumbnail: playlist.thumbnail,
+    });
     await handlePlaylistPlayback(details.tracks, 0);
   } catch (err) {
     if (sequence !== playlistRequestSequence) return;
@@ -142,6 +175,13 @@ async function handleAlbumSelected(album) {
       throw new Error("El álbum no contiene canciones disponibles.");
     }
     setSearchStatus("");
+    recordCollectionPlaySafe({
+      type: "album",
+      id: album.albumId,
+      title: details.title || album.title,
+      creator: details.creator || album.artist,
+      thumbnail: album.thumbnail,
+    });
     await handlePlaylistPlayback(details.tracks, 0);
   } catch (err) {
     if (sequence !== playlistRequestSequence) return;
@@ -166,7 +206,9 @@ async function handleArtistSelected(artist) {
       throw new Error("El artista no tiene canciones disponibles.");
     }
     setSearchStatus("");
-    await handlePlaylistPlayback(details.tracks, 0);
+    await handlePlaylistPlayback(details.tracks, 0, {
+      suppressRelatedRefill: true,
+    });
   } catch (err) {
     if (sequence !== playlistRequestSequence) return;
     setSearchStatus("Error: " + err.message);
@@ -206,7 +248,10 @@ async function handleArtistDetailTrackSelected(index) {
   const tracks = artistDetail.value?.tracks;
   if (!tracks?.[index]) return;
   closeArtistDetails();
-  await handlePlaylistPlayback(tracks, index);
+  setQuickAccessOpen(false);
+  await handlePlaylistPlayback(tracks, index, {
+    suppressRelatedRefill: true,
+  });
 }
 
 async function openAlbumDetails(album) {
@@ -223,7 +268,8 @@ async function openAlbumDetails(album) {
   try {
     const details = await fetchAlbum(album.albumId);
     if (sequence !== playlistRequestSequence) return;
-    albumDetail.value = details;
+    // Conserva datos del resultado de origen (p. ej. la portada).
+    albumDetail.value = { ...album, ...details };
     if (!details.tracks.length) {
       albumDetailError.value = "El álbum no contiene canciones disponibles.";
     }
@@ -246,7 +292,16 @@ function closeAlbumDetails() {
 async function handleAlbumDetailTrackSelected(index) {
   const tracks = albumDetail.value?.tracks;
   if (!tracks?.[index]) return;
+  const album = albumDetail.value;
   closeAlbumDetails();
+  setQuickAccessOpen(false);
+  recordCollectionPlaySafe({
+    type: "album",
+    id: album.albumId,
+    title: album.title,
+    creator: album.creator || album.artist,
+    thumbnail: album.thumbnail,
+  });
   await handlePlaylistPlayback(tracks, index);
 }
 
@@ -267,7 +322,8 @@ async function openPlaylistDetails(playlist) {
       playlist.creator || "",
     );
     if (sequence !== playlistRequestSequence) return;
-    playlistDetail.value = details;
+    // Conserva datos del resultado de origen (p. ej. la portada).
+    playlistDetail.value = { ...playlist, ...details };
     if (!details.tracks.length) {
       playlistDetailError.value = "La playlist no contiene canciones disponibles.";
     }
@@ -290,12 +346,39 @@ function closePlaylistDetails() {
 async function handlePlaylistDetailTrackSelected(index) {
   const tracks = playlistDetail.value?.tracks;
   if (!tracks?.[index]) return;
+  const playlist = playlistDetail.value;
   closePlaylistDetails();
+  setQuickAccessOpen(false);
+  // Las listas sintéticas (ver más del acceso rápido) no tienen playlistId.
+  recordCollectionPlaySafe({
+    type: "playlist",
+    id: playlist.playlistId,
+    title: playlist.title,
+    creator: playlist.creator,
+    thumbnail: playlist.thumbnail,
+  });
   await handlePlaylistPlayback(tracks, index);
 }
 
-async function handlePlaylistPlayback(tracks, startIndex) {
-  await playPlaylistTracks(tracks, startIndex);
+/** "Ver más" del acceso rápido: reutiliza el modal de detalle de playlist. */
+function openSongListDetails({ title, creator, tracks }) {
+  playlistRequestSequence += 1;
+  playlistDetail.value = { title, creator, tracks, totalDuration: null };
+  playlistDetailError.value = tracks.length
+    ? ""
+    : "No hay canciones disponibles.";
+  playlistDetailLoading.value = false;
+  playlistDetailOpen.value = true;
+}
+
+/** Elegir algo para reproducir en el acceso rápido lo cierra. */
+function quickPlay(handler, payload) {
+  setQuickAccessOpen(false);
+  return handler(payload);
+}
+
+async function handlePlaylistPlayback(tracks, startIndex, options = {}) {
+  await playPlaylistTracks(tracks, startIndex, options);
 }
 
 watch(showFps, (enabled) => {
@@ -357,8 +440,31 @@ async function loadSettings() {
 
 let touchStartY = null;
 let touchStartTarget = null;
+let playlistOpenOnStagePointerDown = false;
+
+function onStagePointerDown() {
+  playlistOpenOnStagePointerDown = playlistOpen.value;
+}
+
+function onStageClick() {
+  const shouldOnlyClosePlaylist = playlistOpenOnStagePointerDown;
+  playlistOpenOnStagePointerDown = false;
+  if (shouldOnlyClosePlaylist) {
+    setPlaylistOpen(false);
+    return;
+  }
+  handlePlayButtonClick(playbackState.value);
+}
+
+/** Hay un modal a pantalla completa (acceso rápido o detalle) abierto. */
+function isModalOpen() {
+  return !!document.querySelector(
+    ".quick-access-overlay, .playlist-detail-overlay",
+  );
+}
 
 function onWheel(event) {
+  if (isModalOpen()) return;
   const searchEl = searchPanelRef.value?.panelEl;
   if (event.target instanceof Node && searchEl?.contains(event.target)) return;
   const detailModal = document.querySelector(".playlist-detail-modal");
@@ -387,6 +493,11 @@ function onTouchStart(event) {
 
 function onTouchEnd(event) {
   if (touchStartY === null) return;
+  if (isModalOpen()) {
+    touchStartY = null;
+    touchStartTarget = null;
+    return;
+  }
   const touchEndY = event.changedTouches[0]?.clientY;
   const isOpen = playlistOpen.value;
   const listEl = playlistPanelRef.value?.listEl;
@@ -418,12 +529,15 @@ function onTouchEnd(event) {
 
 onMounted(() => {
   loadSettings();
+  // Acceso rápido: se abre por defecto al iniciar la app.
+  setQuickAccessOpen(true);
   window.addEventListener("wheel", onWheel, { passive: true });
   window.addEventListener("touchstart", onTouchStart, { passive: true });
   window.addEventListener("touchend", onTouchEnd, { passive: true });
 });
 
 onUnmounted(() => {
+  clearTimeout(toastTimer);
   window.removeEventListener("wheel", onWheel);
   window.removeEventListener("touchstart", onTouchStart);
   window.removeEventListener("touchend", onTouchEnd);
@@ -431,7 +545,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div id="stage">
+  <div id="stage" @pointerdown="onStagePointerDown" @click="onStageClick">
     <div id="ambient"></div>
     <div id="grain"></div>
     <Visualizer ref="visualizerRef" :bar-count="barCount" />
@@ -470,13 +584,16 @@ onUnmounted(() => {
       :upcoming="playlistSnap.upcoming"
       @play-track="handleTrackSelected"
       @remove="removeTrack"
+      @reorder="reorderUpcoming"
       @close="setPlaylistOpen(false)"
     />
   </section>
 
   <PanelActions
+    :quick-access-open="quickAccessOpen"
     :search-open="searchOpen"
     :settings-open="settingsOpen"
+    @toggle-quick-access="toggleQuickAccess()"
     @toggle-search="toggleSearch()"
     @toggle-settings="toggleSettings()"
   />
@@ -494,6 +611,23 @@ onUnmounted(() => {
     @artist-detail="openArtistDetails"
     @album-selected="handleAlbumSelected"
     @album-detail="openAlbumDetails"
+  />
+
+  <QuickAccessModal
+    :open="quickAccessOpen"
+    :status="searchStatus"
+    :detail-open="playlistDetailOpen || albumDetailOpen || artistDetailOpen"
+    @close="setQuickAccessOpen(false)"
+    @update:status="setSearchStatus"
+    @track-selected="quickPlay(handleTrackSelected, $event)"
+    @track-play-next="handleTrackPlayNext"
+    @playlist-selected="quickPlay(handlePlaylistSelected, $event)"
+    @playlist-detail="openPlaylistDetails"
+    @artist-selected="quickPlay(handleArtistSelected, $event)"
+    @artist-detail="openArtistDetails"
+    @album-selected="quickPlay(handleAlbumSelected, $event)"
+    @album-detail="openAlbumDetails"
+    @show-more="openSongListDetails"
   />
 
   <PlaylistDetailModal
@@ -543,7 +677,16 @@ onUnmounted(() => {
   <div id="loading-indicator" :class="{ active: loading }">
     <span class="spinner"></span><span>Cargando audio…</span>
   </div>
-  <div id="status">Beta V.0.6.0</div>
+  <div v-if="toastText" id="app-toast" role="status" aria-live="polite">
+    {{ toastText }}
+  </div>
+  <div id="status">
+    {{ isUpdating ? "Actualizando..." : "Beta V.0.6.0" }}
+  </div>
 
-  <UpdaterModal v-if="updaterApi" :api="updaterApi" />
+  <UpdaterModal
+    v-if="updaterApi"
+    :api="updaterApi"
+    @update-status="isUpdating = $event"
+  />
 </template>
