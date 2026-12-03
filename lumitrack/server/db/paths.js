@@ -14,6 +14,16 @@ export const DATA_DIR = process.env.LUMITRACK_DATA_DIR
 
 export const DB_FILE = path.join(DATA_DIR, "lumitrack.db");
 
+/**
+ * Canciones descargadas por el usuario (audio + metadatos + portada).
+ * El proceso principal de Electron lo ubica en <userData>/downloads, fuera de
+ * `data/`: el desinstalador lo borra SIEMPRE, aunque se conserve la información
+ * personal (la base SQLite). Sin Electron queda en <DATA_DIR>/downloads.
+ */
+export const DOWNLOADS_DIR = process.env.LUMITRACK_DOWNLOADS_DIR
+  ? path.resolve(process.env.LUMITRACK_DOWNLOADS_DIR)
+  : path.join(DATA_DIR, "downloads");
+
 /** Cache en disco borrable (no afecta historial/preferencias en SQLite). */
 export const CACHE_DIR = path.join(DATA_DIR, "cache");
 

@@ -322,27 +322,32 @@ export function artistCandidatesFromTracks(tracks, excludeKeys = new Set()) {
   return [...scores.values()].sort((a, b) => b.score - a.score);
 }
 
-let homeCache = { value: null, at: 0, promise: null };
+function createHomeCache() {
+  return { value: null, at: 0, promise: null };
+}
+
+let homeCache = createHomeCache();
 
 async function getHome() {
   const now = Date.now();
-  if (homeCache.value && now - homeCache.at < HOME_TTL_MS) return homeCache.value;
-  if (!homeCache.promise) {
-    homeCache.promise = getHomeFeed()
+  const cache = homeCache;
+  if (cache.value && now - cache.at < HOME_TTL_MS) return cache.value;
+  if (!cache.promise) {
+    cache.promise = getHomeFeed()
       .then((value) => {
-        homeCache.value = value;
-        homeCache.at = Date.now();
+        cache.value = value;
+        cache.at = Date.now();
         return value;
       })
       .catch((err) => {
         console.warn("[quick-access] portada de YT no disponible:", err.message);
-        return homeCache.value || EMPTY_HOME;
+        return cache.value || EMPTY_HOME;
       })
       .finally(() => {
-        homeCache.promise = null;
+        cache.promise = null;
       });
   }
-  return homeCache.promise;
+  return cache.promise;
 }
 
 async function buildRemote(local) {
@@ -627,9 +632,15 @@ export function assembleQuickAccess({ local, remote, home }) {
 
 /**
  * Contenido completo del modal de acceso rápido.
+ * Con `refresh`, descarta la caché de recomendaciones y de portada para
+ * reconstruir cada sección (un refresco en curso escribe en el objeto viejo).
  * @returns {Promise<{ generatedAt: number, personalized: boolean, sections: object }>}
  */
-export async function getQuickAccess() {
+export async function getQuickAccess({ refresh = false } = {}) {
+  if (refresh) {
+    remoteCache = createRemoteCache();
+    homeCache = createHomeCache();
+  }
   const local = await readLocal();
   const [remote, home] = await Promise.all([getRemote(local), getHome()]);
   const sections = assembleQuickAccess({ local, remote, home });

@@ -8,7 +8,7 @@ const props = defineProps({
   index: { type: Number, default: 0 },
 });
 
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "menu"]);
 
 const number = computed(() => String(props.index + 1).padStart(2, "0"));
 
@@ -23,6 +23,7 @@ const subtitle = computed(() =>
     type="button"
     :aria-label="`Reproducir ${track.title || 'canción'}`"
     @click="emit('select', track)"
+    @contextmenu="emit('menu', $event, track)"
   >
     <span class="qa-track-index">{{ number }}</span>
     <span class="qa-track-cover">

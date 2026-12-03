@@ -9,6 +9,7 @@ import {
   useCatalogSearch,
 } from "../composables/useCatalogSearch.js";
 import { useContextMenu } from "../composables/useContextMenu.js";
+import { useDownloads } from "../composables/useDownloads.js";
 import {
   fetchQuickAccess,
   getCachedQuickAccess,
@@ -28,6 +29,8 @@ const emit = defineEmits([
   "update:status",
   "track-selected",
   "track-play-next",
+  "track-download",
+  "track-remove-download",
   "playlist-selected",
   "playlist-detail",
   "artist-selected",
@@ -41,6 +44,7 @@ const PREVIEW_COUNT = 5;
 
 const data = shallowRef(getCachedQuickAccess());
 const loading = ref(false);
+const refreshing = ref(false);
 const error = ref("");
 const searchInput = ref(null);
 const resultsRef = ref(null);
@@ -59,6 +63,7 @@ const {
 } = useCatalogSearch({ onStatus: (text) => emit("update:status", text) });
 
 const { menu, open: openMenu, close: closeMenu } = useContextMenu();
+const { library, downloadedIds, refreshLibrary } = useDownloads();
 
 const isSearching = computed(() => query.value.trim().length > 0);
 const displayStatus = computed(() => props.status || localStatus.value);
@@ -74,12 +79,12 @@ const videos = computed(() => sections.value.videos || []);
 const showSkeleton = computed(() => loading.value && !data.value);
 const showError = computed(() => !!error.value && !data.value);
 
-async function load() {
+async function load({ refresh = false } = {}) {
   const sequence = ++loadSequence;
   loading.value = true;
   error.value = "";
   try {
-    const next = await fetchQuickAccess();
+    const next = await fetchQuickAccess({ refresh });
     if (sequence !== loadSequence) return;
     data.value = next;
   } catch (err) {
@@ -88,6 +93,17 @@ async function load() {
     error.value = err.message || "No se pudo cargar el acceso rápido.";
   } finally {
     if (sequence === loadSequence) loading.value = false;
+  }
+}
+
+/** Recarga cada sección del modal (recomendadas, destacados y biblioteca). */
+async function refreshSections() {
+  if (refreshing.value) return;
+  refreshing.value = true;
+  try {
+    await Promise.all([load({ refresh: true }), refreshLibrary()]);
+  } finally {
+    refreshing.value = false;
   }
 }
 
@@ -115,6 +131,14 @@ function onKeyDown(event) {
 }
 
 function showMore(kind) {
+  if (kind === "library") {
+    emit("show-more", {
+      title: "Tu biblioteca",
+      creator: "Canciones descargadas",
+      tracks: library.value,
+    });
+    return;
+  }
   const isTop = kind === "top";
   emit("show-more", {
     title: isTop ? "Canciones más escuchadas" : "Canciones recomendadas",
@@ -127,9 +151,27 @@ function openCardMenu(event, item) {
   openMenu(event, item, "Ver detalle");
 }
 
-function handleCardMenuAction(item) {
+const PLAY_NEXT_ENTRY = { id: "play-next", label: "Reproducir a continuación" };
+const DOWNLOAD_ENTRY = { id: "download", label: "Descargar canción" };
+const REMOVE_DOWNLOAD_ENTRY = { id: "remove-download", label: "Quitar descarga" };
+
+/** Clic derecho sobre una canción (recomendadas, más escuchadas, biblioteca). */
+function openTrackMenu(event, track) {
+  if (!track?.videoId) return;
+  // Si ya está descargada, la opción pasa a ser quitar la descarga.
+  openMenu(event, track, [
+    PLAY_NEXT_ENTRY,
+    downloadedIds.value.has(track.videoId) ? REMOVE_DOWNLOAD_ENTRY : DOWNLOAD_ENTRY,
+  ]);
+}
+
+function handleCardMenuAction(item, entryId) {
   if (!item) return;
-  if (item.type === "playlist") emit("playlist-detail", item);
+  if (entryId === PLAY_NEXT_ENTRY.id) {
+    emit("track-play-next", { ...item, source: "play_next" });
+  } else if (entryId === DOWNLOAD_ENTRY.id) emit("track-download", item);
+  else if (entryId === REMOVE_DOWNLOAD_ENTRY.id) emit("track-remove-download", item);
+  else if (item.type === "playlist") emit("playlist-detail", item);
   else if (item.type === "artist") emit("artist-detail", item);
   else if (item.type === "album") emit("album-detail", item);
   closeMenu();
@@ -149,6 +191,7 @@ watch(
     resetSearch();
     data.value = getCachedQuickAccess();
     void load();
+    void refreshLibrary();
     await nextTick();
     searchInput.value?.focus();
   },
@@ -185,16 +228,34 @@ defineExpose({ setStatus });
               Elige música para reproducir al instante o busca algo nuevo.
             </p>
           </div>
-          <button
-            class="qa-close"
-            type="button"
-            aria-label="Cerrar acceso rápido"
-            @click="close"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m6 6 12 12M18 6 6 18"></path>
-            </svg>
-          </button>
+          <div class="qa-header-actions">
+            <button
+              class="qa-refresh"
+              :class="{ 'is-busy': refreshing }"
+              type="button"
+              title="Actualizar"
+              aria-label="Actualizar secciones"
+              :aria-busy="refreshing"
+              :disabled="refreshing"
+              @click="refreshSections"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M12 6v3l4-4-4-4v3c-4.42 0-8 3.58-8 8 0 1.57.46 3.03 1.24 4.26L6.7 14.8c-.45-.83-.7-1.79-.7-2.8 0-3.31 2.69-6 6-6zm6.76 1.74L17.3 9.2c.44.84.7 1.79.7 2.8 0 3.31-2.69 6-6 6v-3l-4 4 4 4v-3c4.42 0 8-3.58 8-8 0-1.57-.46-3.03-1.24-4.26z"
+                ></path>
+              </svg>
+            </button>
+            <button
+              class="qa-close"
+              type="button"
+              aria-label="Cerrar acceso rápido"
+              @click="close"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m6 6 12 12M18 6 6 18"></path>
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div class="qa-search">
@@ -237,6 +298,8 @@ defineExpose({ setStatus });
             :results="results"
             @track-selected="emit('track-selected', $event)"
             @track-play-next="emit('track-play-next', $event)"
+            @track-download="emit('track-download', $event)"
+            @track-remove-download="emit('track-remove-download', $event)"
             @playlist-selected="emit('playlist-selected', $event)"
             @playlist-detail="emit('playlist-detail', $event)"
             @artist-selected="emit('artist-selected', $event)"
@@ -292,6 +355,7 @@ defineExpose({ setStatus });
                     :track="track"
                     :index="index"
                     @select="emit('track-selected', $event)"
+                    @menu="openTrackMenu"
                   />
                   <p v-if="!recommended.length" class="qa-empty">
                     Escucha algo para recibir recomendaciones.
@@ -323,6 +387,7 @@ defineExpose({ setStatus });
                     :track="track"
                     :index="index"
                     @select="emit('track-selected', $event)"
+                    @menu="openTrackMenu"
                   />
                   <p v-if="!topTracks.length" class="qa-empty">
                     Aún no hay canciones escuchadas.
@@ -419,6 +484,40 @@ defineExpose({ setStatus });
               </div>
             </section>
           </template>
+
+          <!-- Última sección: siempre visible, también sin conexión. -->
+          <section class="qa-section" aria-labelledby="qa-library-title">
+            <div class="qa-section-head">
+              <h3 id="qa-library-title">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 4v10m0 0-4-4m4 4 4-4M5 19h14"></path>
+                </svg>
+                Tu biblioteca
+              </h3>
+              <button
+                v-if="library.length > PREVIEW_COUNT"
+                class="qa-more"
+                type="button"
+                @click="showMore('library')"
+              >
+                Ver todos ({{ library.length }})
+              </button>
+            </div>
+            <div class="qa-track-list">
+              <QuickTrackRow
+                v-for="(track, index) in library.slice(0, PREVIEW_COUNT)"
+                :key="track.videoId"
+                :track="track"
+                :index="index"
+                @select="emit('track-selected', $event)"
+                @menu="openTrackMenu"
+              />
+              <p v-if="!library.length" class="qa-empty">
+                Aún no descargaste canciones. Haz clic derecho sobre una canción
+                y elige «Descargar canción».
+              </p>
+            </div>
+          </section>
         </template>
       </div>
 

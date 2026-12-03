@@ -2,6 +2,7 @@
 // Caché RAM multi-slot: historial + actual + prefetch(s) según settings.
 
 import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { ytDlpPath, ffmpegDir, hasLocalFfmpeg } from "../infrastructure/binaries.js";
@@ -11,6 +12,7 @@ import * as playlistUrlCache from "../infrastructure/playlistUrlCache.js";
 import * as urlCache from "../infrastructure/urlCache.js";
 import { AUDIO_FORMAT, VIDEO_ID_RE, normalizeAudioContentType, watchUrl } from "../infrastructure/youtubeAudio.js";
 import * as directUrlService from "./directUrlService.js";
+import * as downloadService from "./downloadService.js";
 import { getLimits, onLimitsChanged } from "./performanceLimits.js";
 
 const CONTENT_TYPE = "audio/webm";
@@ -76,7 +78,12 @@ export function streamAudio(videoId, req, res) {
     return;
   }
 
+  const previousId = audioCache.getCurrentId();
   audioCache.markCurrent(videoId);
+  // Si la que sonaba tenía su descarga pendiente de quitar, ya terminó de sonar.
+  if (previousId && previousId !== videoId) {
+    void downloadService.finishPlayback(previousId);
+  }
 
   if (req.query.start !== undefined || req.query.end !== undefined) {
     const startValue = req.query.start;
@@ -104,6 +111,36 @@ export function streamAudio(videoId, req, res) {
     return;
   }
 
+  // Canción descargada por el usuario: suena desde disco, sin red.
+  const localPath = downloadService.localAudioPath(videoId);
+  if (localPath) {
+    void serveFromDownload(videoId, localPath, req, res);
+    return;
+  }
+
+  streamUncached(videoId, req, res);
+}
+
+/** Carga la canción descargada en la caché RAM y la sirve desde ahí (admite Range). */
+async function serveFromDownload(videoId, localPath, req, res) {
+  let buffer = null;
+  try {
+    buffer = await readFile(localPath);
+  } catch (err) {
+    console.warn("[downloads] no se pudo leer la descarga local:", err.message);
+  }
+  if (res.destroyed || res.writableEnded) return;
+  if (!buffer?.length) {
+    streamUncached(videoId, req, res);
+    return;
+  }
+  audioCache.set(videoId, buffer, "audio/mp4", "current");
+  serveFromCache({ buffer, contentType: "audio/mp4" }, req, res);
+  maybePrefetchNext();
+}
+
+/** Audio que no está en la caché RAM ni en disco: descarga en curso, CDN o yt-dlp. */
+function streamUncached(videoId, req, res) {
   // Reutiliza descarga en curso (prefetch u otra petición) en vez de abrir un segundo fetch.
   if (assembling.has(videoId) || inflight.has(videoId)) {
     const partial = assembling.get(videoId);
@@ -276,9 +313,16 @@ export function setPlaylistWindow(window) {
   maybePrefetchNext();
 }
 
-/** Verdadero si el videoId ya está en la caché en RAM. */
+/**
+ * Verdadero si el audio completo está disponible sin red: en la caché RAM o
+ * descargado en el dispositivo (el cliente puede entonces buscar posiciones
+ * con Range en vez de pedir tramos nuevos).
+ */
 export function isCached(videoId) {
-  return VIDEO_ID_RE.test(videoId) && audioCache.has(videoId);
+  return (
+    VIDEO_ID_RE.test(videoId) &&
+    (audioCache.has(videoId) || !!downloadService.localAudioPath(videoId))
+  );
 }
 
 /** Devuelve el segmento cacheado que cubre una posición absoluta de la pista. */
@@ -296,7 +340,7 @@ export function waitUntilCached(videoId, { timeoutMs = 120_000 } = {}) {
   if (!VIDEO_ID_RE.test(videoId)) {
     return Promise.resolve(false);
   }
-  if (audioCache.has(videoId)) {
+  if (audioCache.has(videoId) || downloadService.localAudioPath(videoId)) {
     return Promise.resolve(true);
   }
 
@@ -542,6 +586,20 @@ function cancelPrefetch(videoId) {
 async function prefetchAudio(videoId) {
   if (!prefetchTargetIds.includes(videoId) || inflight.has(videoId) || audioCache.has(videoId)) {
     return false;
+  }
+
+  // Descargada por el usuario: se precarga desde disco, sin red.
+  const localPath = downloadService.localAudioPath(videoId);
+  if (localPath) {
+    try {
+      const buffer = await readFile(localPath);
+      if (buffer.length && prefetchTargetIds.includes(videoId) && !audioCache.has(videoId)) {
+        audioCache.set(videoId, buffer, "audio/mp4", "next");
+      }
+      return audioCache.has(videoId);
+    } catch {
+      // Cae al camino remoto.
+    }
   }
 
   let entry = urlCache.get(videoId);

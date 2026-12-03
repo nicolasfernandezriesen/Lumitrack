@@ -15,21 +15,39 @@ function positionMenu(event, width, height) {
   };
 }
 
+/** Alto aproximado de una opción del menú (padding + línea) y del contenedor. */
+const ENTRY_HEIGHT = 38;
+const MENU_PADDING = 10;
+
 /**
- * Menú contextual de un solo ítem (clic derecho). Se cierra al hacer clic
- * afuera, scrollear, redimensionar o con ESC (ESC no se propaga a otros
- * listeners: cierra solo el menú, no el modal que lo contiene).
+ * Menú contextual (clic derecho). Se cierra al hacer clic afuera, scrollear,
+ * redimensionar o con ESC (ESC no se propaga a otros listeners: cierra solo el
+ * menú, no el modal que lo contiene).
  */
-export function useContextMenu({ width = 200, height = 48 } = {}) {
+export function useContextMenu({ width = 200 } = {}) {
   const menu = ref(null);
 
   function close() {
     menu.value = null;
   }
 
-  function open(event, item, label) {
+  /**
+   * @param {MouseEvent} event
+   * @param {object} item elemento sobre el que se abrió el menú
+   * @param {string | Array<{ id: string, label: string }>} entries una opción
+   *   (texto) o varias, en el orden en que se muestran
+   */
+  function open(event, item, entries) {
     event.preventDefault();
-    menu.value = { item, label, style: positionMenu(event, width, height) };
+    const options =
+      typeof entries === "string" ? [{ id: "default", label: entries }] : entries;
+    const height = MENU_PADDING + ENTRY_HEIGHT * options.length;
+    menu.value = {
+      item,
+      label: options[0]?.label || "",
+      entries: options,
+      style: positionMenu(event, width, height),
+    };
   }
 
   function onPointerDown(event) {

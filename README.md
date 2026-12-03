@@ -7,6 +7,8 @@ portada.
 
 Pensado para dejarlo de fondo en una PC o TV.
 
+> **Versión para Android TV:** Este repositorio es el proyecto **principal** de Lumitrack (Windows 11 / escritorio y modo navegador). Si buscás la versión nativa para Android TV (Kotlin + Jetpack Compose for TV), está disponible en su repositorio oficial: [**Lumitrack-Tv**](https://github.com/nicolasfernandezriesen/Lumitrack-Tv).
+
 ## Uso en Windows
 
 ### App de escritorio, desde el código
@@ -71,8 +73,12 @@ continúa con el arranque.
 
 Al desinstalar se borra `%APPDATA%\Lumitrack` completo. El desinstalador
 pregunta antes si mantener la información personal; el casillero viene
-desmarcado. Si se marca, esa carpeta se conserva. Una actualización de
-la app no la borra.
+desmarcado. Si se marca, solo se conserva `data\lumitrack.db`: la
+configuración de la app y la información del algoritmo de recomendación
+(historial, features y perfiles). Todo lo demás (binarios, cachés, datos de
+la ventana) se borra. Las **canciones descargadas**
+(`%APPDATA%\Lumitrack\downloads`) se eliminan siempre, con o sin el
+casillero. Una actualización de la app no borra nada.
 
 ## Uso en Mac / Linux
 
@@ -219,7 +225,9 @@ emiten eventos. El build queda en `dist/` y Express lo sirve.
   Los filtros **Álbum** y **Playlist** reproducen su contenido con clic
   izquierdo y ofrecen **Ver detalle** con clic derecho. **Video** reproduce
   el resultado seleccionado; las canciones y videos también ofrecen
-  **Reproducir a continuación** desde el menú contextual.
+  **Reproducir a continuación** desde el menú contextual. Las canciones
+  también ofrecen **Descargar canción** (debajo de esa opción); ver
+  [Descarga de canciones](#descarga-de-canciones).
 - **Modales de detalle:** los detalles de artista, álbum y playlist cargan
   los datos bajo demanda y muestran estados de carga, errores o una lista
   vacía cuando corresponda. Al seleccionar una canción, se cierra el modal
@@ -274,6 +282,50 @@ emiten eventos. El build queda en `dist/` y Express lo sirve.
     álbumes reproducidos (tabla `collection_plays`, migración 005; las fotos de
     artistas se cachean en `artist_profiles`). Las canciones usan `play_events`.
   - **Pruebas:** `node scripts/test-quick-access.mjs` (sin red).
+  - **Tu biblioteca:** última sección del modal. Muestra hasta 5 canciones
+    descargadas (con **Ver todos** si hay más, que reutiliza el modal de detalle
+    de playlist). Se lista desde disco con `GET /api/downloads`, así que se ve
+    también sin conexión.
+
+### Descarga de canciones
+
+Solo para **canciones** (no playlists, álbumes, artistas ni videos). Se
+descargan con clic derecho → **Descargar canción** en los resultados de
+búsqueda (panel de búsqueda y acceso rápido) o desde los tres puntos de la
+playlist en reproducción.
+
+- **Backend:** `downloadService.js` baja el mejor audio con yt-dlp y lo pasa
+  por ffmpeg, que lo guarda como `.m4a` con los metadatos (título, artista,
+  álbum, género) y la portada incrustados. `POST /api/downloads` responde al
+  terminar (201 descargada, 200 si ya estaba), `GET /api/downloads` lista la
+  biblioteca y `GET /api/downloads/:videoId/cover` sirve la portada. Hay hasta
+  2 descargas simultáneas.
+- **Disco:** `<userData>/downloads` (`LUMITRACK_DOWNLOADS_DIR`; sin Electron,
+  `lumitrack/data/downloads`). Cada canción son `<videoId>.m4a`, `.cover` y
+  `.json`; el `.json` se escribe al final y marca la descarga como completa. No
+  hay tabla en SQLite: la biblioteca nunca queda desfasada respecto de los
+  archivos.
+- **Quitar descarga:** si la canción ya está descargada, el mismo menú
+  (búsqueda, acceso rápido y tres puntos de la playlist) muestra **Quitar
+  descarga** en vez de **Descargar canción**. Llama a
+  `DELETE /api/downloads/:videoId`, que borra audio, portada y metadatos.
+  Si la canción es la que está sonando, se quita de la biblioteca al instante
+  (con el mismo aviso de éxito) pero el archivo se borra recién cuando empieza
+  a sonar otra, o al cerrar la app. Mientras tanto sigue en la caché RAM, y
+  después también (como "ya sonada"), así que no se corta ni se puede volver
+  atrás sin red. Volver a descargarla en ese lapso cancela la baja.
+- **Prioridad de lo descargado:** sea el usuario o el algoritmo quien elija la
+  canción (se identifica por su `videoId`), `GET /api/stream/:videoId` la
+  sirve desde el archivo (con `Range`), sin red. También se precarga así como
+  "siguiente", figura como cacheada en `GET /api/cached/:videoId` (el seek usa
+  `Range` y no pide tramos remotos) y `directUrlService` no resuelve su URL con
+  yt-dlp. Si se quita la descarga, vuelve al camino remoto.
+- **Desinstalación:** la carpeta `downloads` se borra siempre, también con
+  "Mantener mi información personal" marcado (ver [Instalador](#instalador)).
+- **Pruebas:** `node scripts/test-downloads.mjs` (con
+  `LUMITRACK_TEST_NETWORK=1` baja además una canción real) y
+  `node scripts/test-downloaded-priority.mjs` (prioridad de lo descargado,
+  con un yt-dlp simulado; sin red).
 
 ## Perfiles de rendimiento
 

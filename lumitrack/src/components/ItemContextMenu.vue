@@ -1,9 +1,10 @@
 <script setup>
 defineProps({
-  /** { label: string, style: object, item: object } | null */
+  /** { label: string, entries: Array<{ id, label }>, style: object, item: object } | null */
   menu: { type: Object, default: null },
 });
 
+/** `select(item, entryId)`: el elemento del menú y la opción elegida. */
 const emit = defineEmits(["select"]);
 </script>
 
@@ -17,12 +18,14 @@ const emit = defineEmits(["select"]);
       :style="menu.style"
     >
       <button
+        v-for="entry in menu.entries"
+        :key="entry.id"
         type="button"
         class="search-context-menu-item"
         role="menuitem"
-        @click="emit('select', menu.item)"
+        @click="emit('select', menu.item, entry.id)"
       >
-        {{ menu.label }}
+        {{ entry.label }}
       </button>
     </div>
   </Teleport>

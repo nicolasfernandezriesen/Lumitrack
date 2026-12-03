@@ -8,9 +8,9 @@ import {
 const router = Router();
 
 /** Contenido del modal de acceso rápido (canciones, artistas, álbumes, etc.). */
-router.get("/quick-access", async (_req, res) => {
+router.get("/quick-access", async (req, res) => {
   try {
-    const data = await getQuickAccess();
+    const data = await getQuickAccess({ refresh: req.query.refresh === "1" });
     res.json(data);
     // Adelanta las URLs de lo que el modal muestra sin "ver más".
     const { recommendedTracks, topTracks, videos } = data.sections;

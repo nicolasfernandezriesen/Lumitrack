@@ -15,6 +15,8 @@ const props = defineProps({
 const emit = defineEmits([
   "track-selected",
   "track-play-next",
+  "track-download",
+  "track-remove-download",
   "playlist-selected",
   "playlist-detail",
   "artist-selected",
@@ -89,6 +91,8 @@ defineExpose({ setStatus, panelEl });
       :results="results"
       @track-selected="emit('track-selected', $event)"
       @track-play-next="emit('track-play-next', $event)"
+      @track-download="emit('track-download', $event)"
+      @track-remove-download="emit('track-remove-download', $event)"
       @playlist-selected="emit('playlist-selected', $event)"
       @playlist-detail="emit('playlist-detail', $event)"
       @artist-selected="emit('artist-selected', $event)"

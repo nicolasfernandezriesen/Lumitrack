@@ -6,6 +6,7 @@ import * as urlCache from "../infrastructure/urlCache.js";
 import * as playlistUrlCache from "../infrastructure/playlistUrlCache.js";
 import { AUDIO_FORMAT, VIDEO_ID_RE, describeDirectUrl, watchUrl } from "../infrastructure/youtubeAudio.js";
 import { getLimits, onLimitsChanged } from "./performanceLimits.js";
+import { localAudioPath } from "./downloadService.js";
 
 /** @type {Map<string, { pinned: boolean, promise: Promise, abort: () => void }>} */
 const jobs = new Map();
@@ -123,7 +124,8 @@ function pump() {
 
   while (jobs.size < concurrency() && queue.length > 0) {
     const videoId = queue.shift();
-    if (!videoId || urlCache.get(videoId) || jobs.has(videoId)) continue;
+    // Descargada en el dispositivo: no hace falta resolver su URL remota.
+    if (!videoId || urlCache.get(videoId) || jobs.has(videoId) || isDownloaded(videoId)) continue;
     startJob(videoId, false);
   }
 }
@@ -136,6 +138,10 @@ export function applyConcurrencyLimit() {
 onLimitsChanged(() => {
   pump();
 });
+
+function isDownloaded(videoId) {
+  return !!localAudioPath(videoId);
+}
 
 function requeue(videoId) {
   if (!VIDEO_ID_RE.test(videoId)) return;

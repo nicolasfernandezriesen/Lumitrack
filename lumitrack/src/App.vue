@@ -18,6 +18,7 @@ import ConfirmDialog from "./components/ConfirmDialog.vue";
 import { usePlayback } from "./composables/usePlayback.js";
 import { useUiShell } from "./composables/useUiShell.js";
 import { usePerformance } from "./composables/usePerformance.js";
+import { useDownloads } from "./composables/useDownloads.js";
 import { getUpdaterApi } from "./services/updaterClient.js";
 import { fetchSettings, saveSetting } from "./services/settingsApi.js";
 import { recordCollectionPlaySafe } from "./services/quickAccessApi.js";
@@ -79,6 +80,12 @@ function showToast(text) {
     toastText.value = "";
   }, 4500);
 }
+
+const {
+  downloadTrack: handleTrackDownload,
+  removeTrackDownload: handleTrackRemoveDownload,
+  refreshLibrary,
+} = useDownloads({ notify: showToast });
 
 /**
  * Avisos de estado (cargando/errores) cuando ningún panel con búsqueda está
@@ -569,6 +576,8 @@ function onTouchEnd(event) {
 
 onMounted(() => {
   loadSettings();
+  // Los menús ofrecen "Quitar descarga" según lo que ya está descargado.
+  void refreshLibrary();
   // Acceso rápido: se abre por defecto al iniciar la app.
   setQuickAccessOpen(true);
   window.addEventListener("wheel", onWheel, { passive: true });
@@ -624,6 +633,8 @@ onUnmounted(() => {
       :upcoming="playlistSnap.upcoming"
       @play-track="handleTrackSelected"
       @remove="removeTrack"
+      @download="handleTrackDownload"
+      @remove-download="handleTrackRemoveDownload"
       @reorder="reorderUpcoming"
       @close="setPlaylistOpen(false)"
     />
@@ -645,6 +656,8 @@ onUnmounted(() => {
     @update:status="setSearchStatus"
     @track-selected="handleTrackSelected"
     @track-play-next="handleTrackPlayNext"
+    @track-download="handleTrackDownload"
+    @track-remove-download="handleTrackRemoveDownload"
     @playlist-selected="handlePlaylistSelected"
     @playlist-detail="openPlaylistDetails"
     @artist-selected="handleArtistSelected"
@@ -661,6 +674,8 @@ onUnmounted(() => {
     @update:status="setSearchStatus"
     @track-selected="quickPlay(handleTrackSelected, $event)"
     @track-play-next="handleTrackPlayNext"
+    @track-download="handleTrackDownload"
+    @track-remove-download="handleTrackRemoveDownload"
     @playlist-selected="quickPlay(handlePlaylistSelected, $event)"
     @playlist-detail="openPlaylistDetails"
     @artist-selected="quickPlay(handleArtistSelected, $event)"

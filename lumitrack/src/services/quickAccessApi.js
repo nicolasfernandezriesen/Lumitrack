@@ -13,10 +13,14 @@ export function clearQuickAccessCache() {
   cacheEpoch += 1;
 }
 
-/** Contenido del modal de acceso rápido (canciones, artistas, álbumes…). */
-export async function fetchQuickAccess() {
+/**
+ * Contenido del modal de acceso rápido (canciones, artistas, álbumes…).
+ * `refresh` pide al servidor reconstruir cada sección, sin usar la caché.
+ */
+export async function fetchQuickAccess({ refresh = false } = {}) {
   const epoch = cacheEpoch;
-  const res = await fetch("/api/quick-access");
+  const url = refresh ? "/api/quick-access?refresh=1" : "/api/quick-access";
+  const res = await fetch(url);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || "No se pudo cargar el acceso rápido");

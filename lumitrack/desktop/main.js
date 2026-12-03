@@ -20,6 +20,7 @@ const PRELOAD = path.join(__dirname, "preload.cjs");
 
 let server = null;
 let abortAllStreams = () => {};
+let abortAllDownloads = () => {};
 let closeDb = () => {};
 let mainWindow = null;
 
@@ -30,6 +31,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => {
     abortAllStreams();
+    abortAllDownloads();
     server?.close();
     try {
       closeDb();
@@ -53,9 +55,15 @@ async function boot() {
   if (app.isPackaged) process.env.LUMITRACK_SKIP_NPM = "1";
   seedBundledBinaries(binaries);
 
-  // Base SQLite local: vive en userData, que el desinstalador solo borra si
-  // el usuario no marca "Mantener mi información personal".
+  // Base SQLite local: vive en userData. Con "Mantener mi información personal"
+  // el desinstalador conserva solo este archivo (configuración + algoritmo).
   process.env.LUMITRACK_DATA_DIR = path.join(app.getPath("userData"), "data");
+  // Canciones descargadas: carpeta aparte de `data/` para que el desinstalador
+  // las borre siempre, incluso si el usuario conserva su información personal.
+  process.env.LUMITRACK_DOWNLOADS_DIR = path.join(
+    app.getPath("userData"),
+    "downloads",
+  );
 
   // El splash aparece en el monitor donde se abrirá la app.
   const splashPlacement = await resolveWindowPlacement();
@@ -81,6 +89,9 @@ async function boot() {
 
     const streamService = await import("../server/services/streamService.js");
     abortAllStreams = streamService.abortAllStreams;
+    abortAllDownloads = (
+      await import("../server/services/downloadService.js")
+    ).abortAllDownloads;
     closeDb = (await import("../server/db/connection.js")).closeDb;
 
     splashApi.setStatus("Abriendo");

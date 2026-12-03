@@ -44,8 +44,11 @@ usuario y no se puede escribir sin administrador.
 
 Al desinstalar, esa carpeta se borra completa. El asistente muestra
 antes la opción "Mantener mi información personal", desmarcada. Si se
-marca, la carpeta queda para una instalación futura. Una actualización
-de la app no la toca.
+marca, solo queda `data\lumitrack.db` (la configuración de la app y el
+historial/features del algoritmo de recomendación) para una instalación
+futura; el resto se borra. Las canciones descargadas
+(`%APPDATA%\Lumitrack\downloads`) se eliminan siempre, con el casillero
+marcado o no. Una actualización de la app no toca nada de esto.
 
 ## Ícono
 

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { useDownloads } from "../composables/useDownloads.js";
 import "../styles/views/playlist-panel.css";
 
 const props = defineProps({
@@ -8,7 +9,15 @@ const props = defineProps({
   upcoming: { type: Array, default: () => [] },
 });
 
-const emit = defineEmits(["play-track", "remove", "reorder", "close"]);
+const emit = defineEmits([
+  "play-track",
+  "remove",
+  "download",
+  "remove-download",
+  "reorder",
+  "close",
+]);
+const { downloadedIds } = useDownloads();
 
 const listEl = ref(null);
 const panelEl = ref(null);
@@ -37,10 +46,27 @@ function closeContextMenu() {
   contextMenu.value = null;
 }
 
+/** Solo se descargan canciones (no videos). */
+function canDownload(track) {
+  return !!track?.videoId && track.type !== "video";
+}
+
+function isDownloaded(track) {
+  return downloadedIds.value.has(track?.videoId);
+}
+
+/** Descarga la canción o, si ya está descargada, quita la descarga. */
+function downloadFromMenu() {
+  const track = contextMenu.value?.track;
+  closeContextMenu();
+  if (!track) return;
+  emit(isDownloaded(track) ? "remove-download" : "download", track);
+}
+
 function openContextMenu(event, track) {
   event.stopPropagation();
   const width = 170;
-  const height = 48;
+  const height = canDownload(track) ? 86 : 48;
   const left = Math.min(event.clientX, window.innerWidth - width - 8);
   const top = Math.min(event.clientY, window.innerHeight - height - 8);
   contextMenu.value = {
@@ -364,7 +390,16 @@ defineExpose({ listEl, panelEl });
           closeContextMenu();
         "
       >
-        Quitar cancion
+        Quitar canción
+      </button>
+      <button
+        v-if="canDownload(contextMenu.track)"
+        type="button"
+        class="playlist-context-menu-item"
+        role="menuitem"
+        @click="downloadFromMenu"
+      >
+        {{ isDownloaded(contextMenu.track) ? "Quitar descarga" : "Descargar canción" }}
       </button>
     </div>
   </Teleport>

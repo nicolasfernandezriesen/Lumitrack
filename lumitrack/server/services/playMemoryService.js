@@ -58,6 +58,15 @@ function normalizeTrackInput(input) {
         ? input.duration * 1000
         : null;
 
+  // Solo URLs remotas: la portada de una canción descargada es una ruta local
+  // (/api/downloads/…) que dejaría de existir si se borran las descargas.
+  const rawThumbnail =
+    input.thumbnailUrl || input.thumbnail_url || input.thumbnail || null;
+  const thumbnailUrl =
+    typeof rawThumbnail === "string" && /^https?:\/\//i.test(rawThumbnail)
+      ? rawThumbnail
+      : null;
+
   return {
     videoId,
     title: input.title,
@@ -65,8 +74,7 @@ function normalizeTrackInput(input) {
     artistId: input.artistId || input.artist_id || null,
     genre: input.genre,
     durationMs,
-    thumbnailUrl:
-      input.thumbnailUrl || input.thumbnail_url || input.thumbnail || null,
+    thumbnailUrl,
   };
 }
 
