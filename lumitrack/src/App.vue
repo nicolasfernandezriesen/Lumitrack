@@ -749,7 +749,7 @@ onUnmounted(() => {
     {{ toastText }}
   </div>
   <div id="status">
-    {{ isUpdating ? "Actualizando..." : "Beta V.0.6.0" }}
+    {{ isUpdating ? "Actualizando..." : "Beta V.0.7.0" }}
   </div>
 
   <UpdaterModal
