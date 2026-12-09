@@ -15,6 +15,8 @@ const DEFAULTS = {
   fftSize: 4096,
   analyserSmoothing: 0.75,
   visualFx: "full",
+  barGlow: "full",
+  backdropBlur: true,
   queueHistory: 15,
   queueUpcoming: 30,
 };
@@ -23,9 +25,14 @@ const settings = ref({ ...DEFAULTS });
 const presets = ref(null);
 const applying = ref(false);
 
-if (typeof document !== "undefined") {
-  document.documentElement.dataset.fx = DEFAULTS.visualFx;
+function applyDocumentFx(s) {
+  const root = document.documentElement;
+  root.dataset.fx = s.visualFx || "full";
+  root.dataset.glow = s.barGlow || "full";
+  root.dataset.blur = s.backdropBlur === false ? "off" : "on";
 }
+
+if (typeof document !== "undefined") applyDocumentFx(DEFAULTS);
 
 /** @type {{ applyConfig?: Function } | null} */
 let audioEngine = null;
@@ -34,7 +41,7 @@ let playlist = null;
 
 function applyLocal(next) {
   settings.value = { ...DEFAULTS, ...next };
-  document.documentElement.dataset.fx = settings.value.visualFx || "full";
+  applyDocumentFx(settings.value);
 
   // Primero el motor; el Visualizer reacciona después vía barCount.
   audioEngine?.applyConfig?.({
@@ -57,6 +64,8 @@ export function usePerformance() {
   const barCount = computed(() => settings.value.barCount);
   const fpsCap = computed(() => settings.value.fpsCap);
   const visualFx = computed(() => settings.value.visualFx);
+  const barGlow = computed(() => settings.value.barGlow);
+  const backdropBlur = computed(() => settings.value.backdropBlur);
   const perfProfile = computed(() => settings.value.perfProfile);
   const perfProfileSource = computed(() => settings.value.perfProfileSource);
   const isCustomProfile = computed(() => settings.value.perfProfile === "personalizado");
@@ -137,6 +146,8 @@ export function usePerformance() {
     barCount,
     fpsCap,
     visualFx,
+    barGlow,
+    backdropBlur,
     perfProfile,
     perfProfileSource,
     isCustomProfile,

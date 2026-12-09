@@ -10,6 +10,8 @@ defineProps({
   applyingProfile: { type: Boolean, default: false },
   fpsCap: { type: Number, default: 30 },
   barCount: { type: Number, default: 100 },
+  barGlow: { type: String, default: "full" },
+  backdropBlur: { type: Boolean, default: true },
   /** El modal de confirmación del reinicio está abierto (el switch no persiste). */
   resetConfirmOpen: { type: Boolean, default: false },
 });
@@ -49,6 +51,11 @@ const FPS_CAP_OPTIONS = [
 ];
 
 const BAR_COUNT_OPTIONS = [60, 80, 100];
+
+const BAR_GLOW_OPTIONS = [
+  { value: "full", label: "Completo" },
+  { value: "low", label: "Bajo" },
+];
 </script>
 
 <template>
@@ -230,6 +237,83 @@ const BAR_COUNT_OPTIONS = [60, 80, 100];
             {{ value }}
           </option>
         </select>
+      </div>
+    </div>
+
+    <div class="setting-row setting-row--spaced">
+      <div class="setting-copy">
+        <label class="setting-label" for="bar-glow-select">Brillo de las barras</label>
+      </div>
+      <div class="setting-controls">
+        <span class="setting-help">
+          <button
+            class="setting-help-button"
+            type="button"
+            aria-label="Información sobre Brillo de las barras"
+            aria-describedby="bar-glow-setting-description"
+          >
+            i
+          </button>
+          <span
+            id="bar-glow-setting-description"
+            class="setting-tooltip"
+            role="tooltip"
+          >
+            Completo: sombreado difuso en cada barra. Bajo: brillo
+            simplificado que usa mucha menos GPU.
+          </span>
+        </span>
+        <select
+          id="bar-glow-select"
+          class="setting-select"
+          :value="barGlow"
+          @change="emit('set-setting', 'barGlow', $event.target.value)"
+        >
+          <option
+            v-for="option in BAR_GLOW_OPTIONS"
+            :key="option.value"
+            :value="option.value"
+          >
+            {{ option.label }}
+          </option>
+        </select>
+      </div>
+    </div>
+
+    <div class="setting-row setting-row--spaced">
+      <div class="setting-copy">
+        <span class="setting-label">Desenfoque del fondo</span>
+      </div>
+      <div class="setting-controls">
+        <span class="setting-help">
+          <button
+            class="setting-help-button"
+            type="button"
+            aria-label="Información sobre Desenfoque del fondo"
+            aria-describedby="backdrop-blur-setting-description"
+          >
+            i
+          </button>
+          <span
+            id="backdrop-blur-setting-description"
+            class="setting-tooltip"
+            role="tooltip"
+          >
+            Desenfoca lo que queda detrás de paneles y ventanas. Desactivado
+            usa un fondo semitransparente y ahorra GPU.
+          </span>
+        </span>
+        <button
+          class="setting-switch"
+          :class="{ 'is-on': backdropBlur }"
+          type="button"
+          role="switch"
+          aria-label="Desenfoque del fondo"
+          :aria-checked="backdropBlur"
+          @click="emit('set-setting', 'backdropBlur', !backdropBlur)"
+        >
+          <span class="setting-switch-thumb"></span>
+        </button>
       </div>
     </div>
 

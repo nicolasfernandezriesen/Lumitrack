@@ -50,7 +50,7 @@ const currentFraction = computed(() => {
   if (knownDuration.value <= 0) return 0;
   return Math.min(1, Math.max(0, props.progress.currentTime / knownDuration.value));
 });
-const fillWidth = computed(() => `${currentFraction.value * 100}%`);
+const fillTransform = computed(() => `scaleX(${currentFraction.value})`);
 const displayedTime = computed(() => currentFraction.value * knownDuration.value);
 const timeLabel = computed(() => {
   const duration = knownDuration.value;
@@ -99,7 +99,7 @@ watch(
     bufferedLeft.value = `${(start / duration) * 100}%`;
     bufferedWidth.value = `${((end - start) / duration) * 100}%`;
   },
-  { deep: true, immediate: true },
+  { immediate: true },
 );
 
 function fractionAtPointer(event) {
@@ -235,7 +235,7 @@ function handleTrackKeydown(event) {
         id="progress-buffered"
         :style="{ left: bufferedLeft, width: bufferedWidth }"
       ></div>
-      <div id="progress-fill" :style="{ width: fillWidth }"></div>
+      <div id="progress-fill" :style="{ transform: fillTransform }"></div>
     </div>
   </div>
 

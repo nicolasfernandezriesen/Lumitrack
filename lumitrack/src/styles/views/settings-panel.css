@@ -10,13 +10,17 @@
   border-radius: 14px;
   padding: 16px;
   font-size: 0.82rem;
-  transition: opacity 0.3s ease, transform 0.3s ease;
+  visibility: visible;
+  transition: opacity 0.3s ease, transform 0.3s ease, visibility 0s linear 0s;
 }
 
 #settings-panel.top-panel.hidden {
   opacity: 0;
   transform: translateY(-8px);
   pointer-events: none;
+  visibility: hidden;
+  backdrop-filter: none;
+  transition: opacity 0.3s ease, transform 0.3s ease, visibility 0s linear 0.3s;
 }
 
 #settings-panel h2 {
@@ -289,11 +293,4 @@
   font-variant-numeric: tabular-nums;
   line-height: 24px;
   pointer-events: none;
-}
-
-:root[data-fx="reduced"] #settings-panel.top-panel,
-:root[data-fx="minimal"] #settings-panel.top-panel {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  background: rgba(18, 18, 22, 0.9);
 }

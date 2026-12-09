@@ -351,6 +351,8 @@ async function getHome() {
 }
 
 async function buildRemote(local) {
+  // La portada de YT Music no depende de las semillas: arranca en paralelo.
+  const homePromise = getHome();
   const tracks = await safe(() => buildRecommendedTracks(local), [], "recomendadas");
 
   const topArtistKeys = new Set(
@@ -358,42 +360,41 @@ async function buildRemote(local) {
   );
   const artistCandidates = artistCandidatesFromTracks(tracks, topArtistKeys);
 
-  const artists = (
-    await Promise.all(
-      artistCandidates
-        .slice(0, 6)
-        .map((candidate) =>
-          safe(() => resolveArtist(candidate), null, "artista recomendado"),
-        ),
-    )
-  ).filter(Boolean);
-
   // Nombres base para consultas personalizadas (top primero, luego recomendados).
   const affinityNames = [
     ...local.topArtists.map((artist) => artist.title),
     ...artistCandidates.map((candidate) => candidate.name),
   ].filter((name, i, all) => all.indexOf(name) === i);
 
-  const [albums, playlists, videos, home] = await Promise.all([
+  // Artistas, álbumes, playlists, videos y portada corren en paralelo.
+  const [resolvedArtists, albums, playlists, videos, home] = await Promise.all([
+    Promise.all(
+      artistCandidates
+        .slice(0, 6)
+        .map((candidate) =>
+          safe(() => resolveArtist(candidate), null, "artista recomendado"),
+        ),
+    ),
     collectAlbums(affinityNames.slice(0, 3)),
     collectPlaylists(affinityNames.slice(0, 2)),
     collectVideos(affinityNames.slice(0, 3)),
-    getHome(),
+    homePromise,
   ]);
+  const artists = resolvedArtists.filter(Boolean);
 
-  // Respaldo sin historial: artistas de la portada y videos genéricos.
-  let homeArtists = [];
-  let fallbackVideos = [];
-  if (artists.length + local.topArtists.length < SECTION_SIZE) {
-    homeArtists = await resolveHomeArtists(home, topArtistKeys);
-  }
-  if (videos.length + home.videos.length < SECTION_SIZE) {
-    fallbackVideos = await safe(
-      () => searchTracks("top music videos", 10, "video"),
-      [],
-      "videos de respaldo",
-    );
-  }
+  // Respaldo sin historial: artistas de la portada y videos genéricos en paralelo.
+  const needHomeArtists = artists.length + local.topArtists.length < SECTION_SIZE;
+  const needFallbackVideos = videos.length + home.videos.length < SECTION_SIZE;
+  const [homeArtists, fallbackVideos] = await Promise.all([
+    needHomeArtists ? resolveHomeArtists(home, topArtistKeys) : Promise.resolve([]),
+    needFallbackVideos
+      ? safe(
+          () => searchTracks("top music videos", 10, "video"),
+          [],
+          "videos de respaldo",
+        )
+      : Promise.resolve([]),
+  ]);
 
   return {
     tracks,

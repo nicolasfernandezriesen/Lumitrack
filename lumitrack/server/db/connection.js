@@ -5,6 +5,8 @@ import { DATA_DIR, DB_FILE } from "./paths.js";
 import { runMigrations } from "./migrations/index.js";
 
 let db = null;
+/** @type {WeakMap<DatabaseSync, Map<string, ReturnType<DatabaseSync["prepare"]>>>} */
+const statementCaches = new WeakMap();
 
 /** Abre la DB la primera vez (crea la carpeta y migra) y reutiliza la conexión. */
 export function getDb() {
@@ -25,9 +27,26 @@ export function getDb() {
   return db;
 }
 
+/** Devuelve un statement preparado y cacheado para la conexión activa. */
+export function prepareCached(sql) {
+  const conn = getDb();
+  let cache = statementCaches.get(conn);
+  if (!cache) {
+    cache = new Map();
+    statementCaches.set(conn, cache);
+  }
+  let stmt = cache.get(sql);
+  if (!stmt) {
+    stmt = conn.prepare(sql);
+    cache.set(sql, stmt);
+  }
+  return stmt;
+}
+
 export function closeDb() {
   if (!db) return;
   try {
+    statementCaches.delete(db);
     db.close();
   } finally {
     db = null;

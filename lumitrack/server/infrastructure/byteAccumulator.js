@@ -25,10 +25,25 @@ export function createByteAccumulator(initialCapacity = 256 * 1024) {
       piece.copy(buf, length);
       length += piece.length;
     },
-    /** Copia exacta para guardar en caché (libera el buffer sobredimensionado). */
+    /**
+     * Devuelve el buffer final para caché y libera la referencia interna.
+     * Sin copia cuando la capacidad coincide (o tiene ≤10% de holgura).
+     */
     take() {
+      if (length === 0) {
+        buf = Buffer.alloc(0);
+        return buf;
+      }
+      if (buf.length <= Math.ceil(length * 1.1)) {
+        const out = buf.subarray(0, length);
+        buf = Buffer.alloc(0);
+        length = 0;
+        return out;
+      }
       const out = Buffer.allocUnsafe(length);
-      if (length) buf.copy(out, 0, 0, length);
+      buf.copy(out, 0, 0, length);
+      buf = Buffer.alloc(0);
+      length = 0;
       return out;
     },
     /** Vista sin copiar; válida hasta el próximo push/take. */

@@ -1,8 +1,8 @@
-import { getDb } from "../connection.js";
+import { getDb, prepareCached } from "../connection.js";
 
 /** @returns {Record<string, unknown>} todos los settings guardados, ya parseados */
 export function getAll() {
-  const rows = getDb().prepare("SELECT key, value FROM settings").all();
+  const rows = prepareCached("SELECT key, value FROM settings").all();
   const result = {};
   for (const row of rows) {
     try {
@@ -16,7 +16,9 @@ export function getAll() {
 
 /** @returns {unknown | undefined} valor parseado, o undefined si no existe */
 export function get(key) {
-  const row = getDb().prepare("SELECT value FROM settings WHERE key = ?").get(key);
+  const row = prepareCached("SELECT value FROM settings WHERE key = ?").get(
+    key,
+  );
   if (!row) return undefined;
   try {
     return JSON.parse(row.value);
@@ -27,17 +29,17 @@ export function get(key) {
 
 /** @returns {boolean} true si la clave existe en la tabla (aunque el JSON esté corrupto) */
 export function isStored(key) {
-  const row = getDb().prepare("SELECT 1 AS ok FROM settings WHERE key = ?").get(key);
+  const row = prepareCached("SELECT 1 AS ok FROM settings WHERE key = ?").get(
+    key,
+  );
   return Boolean(row);
 }
 
+const UPSERT_SETTING_SQL = `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`;
+
 export function set(key, value) {
-  getDb()
-    .prepare(
-      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    )
-    .run(key, JSON.stringify(value), Date.now());
+  prepareCached(UPSERT_SETTING_SQL).run(key, JSON.stringify(value), Date.now());
 }
 
 /**
@@ -46,10 +48,7 @@ export function set(key, value) {
  */
 export function setMany(entries) {
   const db = getDb();
-  const stmt = db.prepare(
-    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  );
+  const stmt = prepareCached(UPSERT_SETTING_SQL);
   const now = Date.now();
   db.exec("BEGIN");
   try {

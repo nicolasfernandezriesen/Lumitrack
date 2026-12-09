@@ -1,5 +1,8 @@
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
+import ItemContextMenu from "../components/ItemContextMenu.vue";
+import { useContextMenu } from "../composables/useContextMenu.js";
+import { useDownloads } from "../composables/useDownloads.js";
 import "../styles/views/now-playing.css";
 
 const props = defineProps({
@@ -9,7 +12,17 @@ const props = defineProps({
   playlistOpen: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["cover-ready", "toggle-playlist"]);
+const emit = defineEmits([
+  "cover-ready",
+  "toggle-playlist",
+  "download",
+  "remove-download",
+]);
+
+const { menu, open: openMenu, close: closeMenu } = useContextMenu();
+const { downloadedIds } = useDownloads();
+const DOWNLOAD_ENTRY = { id: "download", label: "Descargar canción" };
+const REMOVE_DOWNLOAD_ENTRY = { id: "remove-download", label: "Quitar descarga" };
 
 const coverEl = ref(null);
 const coverPrevEl = ref(null);
@@ -192,6 +205,29 @@ function onCoverActivate(event) {
   if (event.type === "keydown") event.preventDefault();
   emit("toggle-playlist");
 }
+
+/** Videos no se descargan; sin canción sonando no hay menú. */
+function canDownload(track) {
+  return !!track?.videoId && track.type !== "video";
+}
+
+function onCoverContextMenu(event) {
+  if (!canDownload(props.track)) return;
+  const downloaded = downloadedIds.value.has(props.track.videoId);
+  openMenu(event, props.track, [
+    downloaded ? REMOVE_DOWNLOAD_ENTRY : DOWNLOAD_ENTRY,
+  ]);
+}
+
+function handleMenuAction(track, entryId) {
+  if (!track) {
+    closeMenu();
+    return;
+  }
+  if (entryId === DOWNLOAD_ENTRY.id) emit("download", track);
+  else if (entryId === REMOVE_DOWNLOAD_ENTRY.id) emit("remove-download", track);
+  closeMenu();
+}
 </script>
 
 <template>
@@ -206,6 +242,7 @@ function onCoverActivate(event) {
       :class="{ 'has-prev': !!previous, 'has-next': !!next }"
       @click="onCoverActivate"
       @keydown="onCoverActivate"
+      @contextmenu="onCoverContextMenu"
     >
       <img
         id="cover-prev"
@@ -234,4 +271,6 @@ function onCoverActivate(event) {
       </div>
     </div>
   </div>
+
+  <ItemContextMenu :menu="menu" @select="handleMenuAction" />
 </template>

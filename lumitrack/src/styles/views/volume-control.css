@@ -57,13 +57,6 @@
   backdrop-filter: blur(12px);
 }
 
-:root[data-fx="reduced"] .volume-popover,
-:root[data-fx="minimal"] .volume-popover {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  background: rgba(20, 20, 25, 0.97);
-}
-
 .volume-popover[hidden] {
   display: none;
 }

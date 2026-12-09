@@ -103,6 +103,8 @@ watch(searchStatus, (text) => {
 const {
   barCount,
   fpsCap,
+  barGlow,
+  backdropBlur,
   perfProfile,
   isCustomProfile,
   isAutoRecommended,
@@ -112,6 +114,7 @@ const {
   setSetting,
 } = usePerformance();
 
+/** Cuenta los frames que dibuja el visualizador (limitados por "Bloquear FPS"). */
 function onVisualFrame() {
   if (!showFps.value) return;
   const now = performance.now();
@@ -400,15 +403,9 @@ async function handlePlaylistPlayback(tracks, startIndex, options = {}) {
 }
 
 watch(showFps, (enabled) => {
-  if (enabled) {
-    fpsFrameCount = 0;
-    fpsSampleStartedAt = performance.now();
-    fps.value = 0;
-  } else {
-    fpsFrameCount = 0;
-    fpsSampleStartedAt = 0;
-    fps.value = 0;
-  }
+  fpsFrameCount = 0;
+  fpsSampleStartedAt = enabled ? performance.now() : 0;
+  fps.value = 0;
 });
 
 let fpsToggledByUser = false;
@@ -608,6 +605,8 @@ onUnmounted(() => {
       :playlist-open="playlistOpen"
       @cover-ready="applyCoverPalette"
       @toggle-playlist="togglePlaylist()"
+      @download="handleTrackDownload"
+      @remove-download="handleTrackRemoveDownload"
     >
       <PlayerControls
         :state="playbackState"
@@ -721,6 +720,8 @@ onUnmounted(() => {
     :applying-profile="applying"
     :fps-cap="fpsCap"
     :bar-count="barCount"
+    :bar-glow="barGlow"
+    :backdrop-blur="backdropBlur"
     :reset-confirm-open="resetConfirmOpen"
     @toggle-fps="toggleFps"
     @set-profile="handleSetProfile"

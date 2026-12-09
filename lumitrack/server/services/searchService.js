@@ -164,15 +164,41 @@ export async function getAlbumDetails(albumId) {
 const ARTIST_PLAYLIST_LIMIT = 100;
 
 /**
+ * Extrae nombre y thumbnails del header de una respuesta browse de artista,
+ * evitando una segunda llamada a ytmusic.getArtist(id).
+ */
+function parseArtistHeaderFromBrowse(artistData, artistId) {
+  const header =
+    artistData?.header?.musicImmersiveHeaderRenderer ||
+    artistData?.header?.musicVisualHeaderRenderer ||
+    artistData?.header?.musicDetailHeaderRenderer ||
+    null;
+  if (!header) return null;
+
+  const name =
+    header.title?.runs?.map((r) => r?.text || "").join("").trim() || "";
+  if (!name) return null;
+
+  const thumbnails = collectThumbnails(header);
+  return {
+    artistId,
+    name,
+    thumbnails,
+  };
+}
+
+/**
  * ytmusic-api.getArtistSongs() está roto: pide una continuation inválida y
  * responde 400, descartando la primera página. En su lugar abrimos el
  * browseId de la playlist "Top songs" del artista (mismo orden de
- * popularidad que el preview) sin continuation.
+ * popularidad que el preview) sin continuation, reutilizando `artistData`.
  */
-async function fetchArtistPopularSongs(ytmusic, artistId, artistName) {
-  const artistData = await ytmusic.constructRequest("browse", {
-    browseId: artistId,
-  });
+async function fetchArtistPopularSongsFromBrowse(
+  ytmusic,
+  artistData,
+  artistId,
+  artistName,
+) {
   const endpoint = findArtistSongsBrowseEndpoint(artistData);
   if (!endpoint?.browseId) return [];
 
@@ -316,13 +342,21 @@ export async function getArtistDetails(artistId) {
   if (!id) throw new Error("artistId inválido");
 
   const ytmusic = await getClient();
-  const artist = await ytmusic.getArtist(id);
+  // Una sola petición browse para el perfil del artista y su shelf Top songs.
+  const artistData = await ytmusic.constructRequest("browse", {
+    browseId: id,
+  });
+  let artist = parseArtistHeaderFromBrowse(artistData, id);
+  if (!artist) {
+    artist = await ytmusic.getArtist(id);
+  }
   if (!artist) throw new Error("No se encontró el artista.");
 
   let artistSongs = [];
   try {
-    artistSongs = await fetchArtistPopularSongs(
+    artistSongs = await fetchArtistPopularSongsFromBrowse(
       ytmusic,
+      artistData,
       id,
       artist.name || "",
     );
@@ -334,12 +368,15 @@ export async function getArtistDetails(artistId) {
   }
 
   // Fuente primaria: playlist Top songs (~100, orden popularidad).
-  // topSongs (~5) solo si el browse expandido falla.
+  // Fallback: canciones embebidas en el mismo browse (o artist.topSongs).
   const sourceTracks = artistSongs.length
     ? artistSongs
-    : Array.isArray(artist.topSongs)
+    : Array.isArray(artist.topSongs) && artist.topSongs.length
       ? artist.topSongs
-      : [];
+      : parseArtistPlaylistSongItems(artistData, {
+          artistId: id,
+          name: artist.name || "",
+        });
 
   const tracks = [];
   const seen = new Set();

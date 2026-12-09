@@ -230,7 +230,7 @@ export function recordPlayEvent(payload) {
   });
 
   const finalSource = classified.sourceOverride || source;
-  tracksRepo.upsert(track);
+  const savedTrack = tracksRepo.upsert(track);
 
   const saved = playEventsRepo.insert({
     videoId: track.videoId,
@@ -253,7 +253,7 @@ export function recordPlayEvent(payload) {
 
   return {
     event: saved,
-    track: tracksRepo.getByVideoId(track.videoId),
+    track: savedTrack,
   };
 }
 

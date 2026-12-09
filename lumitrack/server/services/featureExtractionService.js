@@ -1,6 +1,7 @@
 // Fase C: análisis diferido de audio → track_features (cache en disco borrable).
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, unlinkSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ffmpegPath, hasLocalFfmpeg, ytDlpPath, ffmpegDir } from "../infrastructure/binaries.js";
 import * as audioCache from "../infrastructure/audioCache.js";
@@ -22,8 +23,8 @@ let busy = false;
 /** Cambia en cada reinicio del algoritmo: invalida los análisis en curso. */
 let generation = 0;
 
-function ensureAnalysisDir() {
-  mkdirSync(ANALYSIS_CACHE_DIR, { recursive: true });
+async function ensureAnalysisDir() {
+  await mkdir(ANALYSIS_CACHE_DIR, { recursive: true });
 }
 
 function extensionForContentType(contentType = "") {
@@ -37,9 +38,10 @@ function extensionForContentType(contentType = "") {
   return ".audio";
 }
 
-function safeUnlink(filePath) {
+async function safeUnlink(filePath) {
+  if (!filePath) return;
   try {
-    if (filePath && existsSync(filePath)) unlinkSync(filePath);
+    await unlink(filePath);
   } catch {
     // Cache borrable: fallos de limpieza no son críticos.
   }
@@ -120,8 +122,10 @@ export function analyzePcmFeatures(samples, sampleRate = SAMPLE_RATE) {
 
   const hop = 512;
   const win = 1024;
-  /** @type {number[]} */
-  const envelope = [];
+  const invWin = 1 / win;
+  const totalSamples = samples.length;
+  const frameCount = totalSamples > win ? Math.ceil((totalSamples - win) / hop) : 0;
+  const envelope = new Float32Array(frameCount);
   let prevEnergy = 0;
   let totalEnergy = 0;
   let bassAcc = 0;
@@ -129,36 +133,39 @@ export function analyzePcmFeatures(samples, sampleRate = SAMPLE_RATE) {
   let trebleAcc = 0;
   let bandCount = 0;
 
-  for (let i = 0; i + win < samples.length; i += hop) {
+  for (let i = 0; i + win < totalSamples; i += hop) {
     let energy = 0;
     let bass = 0;
     let mids = 0;
     let treble = 0;
+    const end = i + win - 1;
 
     // Diferencias locales aproximan contenido de alta frecuencia.
-    for (let j = 0; j < win; j += 1) {
-      const sample = samples[i + j] || 0;
-      const next = samples[i + Math.min(win - 1, j + 1)] || 0;
-      const diff = sample - next;
-      const abs = Math.abs(sample);
+    for (let j = i; j < end; j += 1) {
+      const sample = samples[j];
+      const diff = sample - samples[j + 1];
+      const abs = sample < 0 ? -sample : sample;
       energy += sample * sample;
 
       // Partición heurística por tasa de cambio (proxy de bandas).
-      const activity = Math.abs(diff);
+      const activity = diff < 0 ? -diff : diff;
       if (activity < 0.02) bass += abs;
       else if (activity < 0.08) mids += abs;
       else treble += abs;
     }
+    const last = samples[end];
+    const lastAbs = last < 0 ? -last : last;
+    energy += last * last;
+    bass += lastAbs;
 
-    energy = Math.sqrt(energy / win);
+    energy = Math.sqrt(energy * invWin);
     totalEnergy += energy;
-    bassAcc += bass / win;
-    midsAcc += mids / win;
-    trebleAcc += treble / win;
-    bandCount += 1;
+    bassAcc += bass * invWin;
+    midsAcc += mids * invWin;
+    trebleAcc += treble * invWin;
 
-    const flux = Math.max(0, energy - prevEnergy);
-    envelope.push(flux);
+    const flux = energy > prevEnergy ? energy - prevEnergy : 0;
+    envelope[bandCount++] = flux;
     prevEnergy = energy;
   }
 
@@ -210,12 +217,12 @@ function estimateBpmFromEnvelope(envelope, sampleRate, hop) {
 }
 
 async function materializeSample(videoId) {
-  ensureAnalysisDir();
+  await ensureAnalysisDir();
   const cached = audioCache.get(videoId);
   if (cached?.buffer?.length) {
     const ext = extensionForContentType(cached.contentType);
     const samplePath = path.join(ANALYSIS_CACHE_DIR, `${videoId}${ext}`);
-    writeFileSync(samplePath, cached.buffer);
+    await writeFile(samplePath, cached.buffer);
     return samplePath;
   }
 
@@ -245,13 +252,17 @@ async function materializeSample(videoId) {
 }
 
 async function extractWithFfmpeg(samplePath) {
-  const pcmArgs = [
+  // Una sola pasada de ffmpeg: ebur128 es transparente sobre el audio y emite LUFS por stderr
+  // mientras stdout entrega el PCM f32le decodificado.
+  const combinedArgs = [
     "-hide_banner",
     "-nostats",
     "-i",
     samplePath,
     "-t",
     String(MAX_PCM_SECONDS),
+    "-af",
+    "ebur128=peak=true",
     "-ac",
     "1",
     "-ar",
@@ -260,44 +271,47 @@ async function extractWithFfmpeg(samplePath) {
     "f32le",
     "pipe:1",
   ];
-  const pcmResult = await runProcess(ffmpegPath(), pcmArgs, {
+  let pcmResult = await runProcess(ffmpegPath(), combinedArgs, {
     timeoutMs: 120_000,
   });
-  if (pcmResult.code !== 0 || !pcmResult.stdout.length) {
-    throw new Error(`ffmpeg PCM falló: ${pcmResult.stderr.slice(-300)}`);
-  }
-
-  const pcmBuffer = Buffer.from(pcmResult.stdout);
-  const sampleCount = Math.floor(pcmBuffer.byteLength / 4);
-  const samples = new Float32Array(
-    pcmBuffer.buffer,
-    pcmBuffer.byteOffset,
-    sampleCount,
-  );
-  const pcmFeatures = analyzePcmFeatures(samples, SAMPLE_RATE);
-
   let lufsI = null;
-  try {
-    const loudArgs = [
+  if (pcmResult.code === 0 && pcmResult.stdout.length) {
+    lufsI = parseLufs(pcmResult.stderr);
+  } else {
+    // Fallback sin ebur128 por si un build de ffmpeg no trae el filtro.
+    const pcmOnlyArgs = [
       "-hide_banner",
       "-nostats",
       "-i",
       samplePath,
       "-t",
       String(MAX_PCM_SECONDS),
-      "-af",
-      "ebur128=peak=true",
+      "-ac",
+      "1",
+      "-ar",
+      String(SAMPLE_RATE),
       "-f",
-      "null",
-      "-",
+      "f32le",
+      "pipe:1",
     ];
-    const loudResult = await runProcess(ffmpegPath(), loudArgs, {
+    pcmResult = await runProcess(ffmpegPath(), pcmOnlyArgs, {
       timeoutMs: 120_000,
     });
-    lufsI = parseLufs(loudResult.stderr);
-  } catch {
-    // ebur128 es opcional; las bandas PCM bastan para similitud.
+    if (pcmResult.code !== 0 || !pcmResult.stdout.length) {
+      throw new Error(`ffmpeg PCM falló: ${pcmResult.stderr.slice(-300)}`);
+    }
   }
+
+  // Vista directa sin copiar cuando el buffer ya está alineado a 4 bytes.
+  const raw = pcmResult.stdout;
+  const aligned = raw.byteOffset % 4 === 0 ? raw : Buffer.from(raw);
+  const sampleCount = Math.floor(aligned.byteLength / 4);
+  const samples = new Float32Array(
+    aligned.buffer,
+    aligned.byteOffset,
+    sampleCount,
+  );
+  const pcmFeatures = analyzePcmFeatures(samples, SAMPLE_RATE);
 
   // Energy: mezcla RMS + loudness invertida normalizada.
   let energy = pcmFeatures.energy;
@@ -358,7 +372,7 @@ async function analyzeVideoId(videoId) {
     }
     throw err;
   } finally {
-    safeUnlink(samplePath);
+    await safeUnlink(samplePath);
   }
 }
 

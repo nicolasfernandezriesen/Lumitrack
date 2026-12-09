@@ -7,6 +7,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { ytDlpPath, ffmpegDir, hasLocalFfmpeg } from "../infrastructure/binaries.js";
 import * as audioCache from "../infrastructure/audioCache.js";
+import { openCdnAudio } from "../infrastructure/cdnDownload.js";
 import { createByteAccumulator } from "../infrastructure/byteAccumulator.js";
 import * as playlistUrlCache from "../infrastructure/playlistUrlCache.js";
 import * as urlCache from "../infrastructure/urlCache.js";
@@ -16,12 +17,9 @@ import * as downloadService from "./downloadService.js";
 import { getLimits, onLimitsChanged } from "./performanceLimits.js";
 
 const CONTENT_TYPE = "audio/webm";
-const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /** Tras acumular este tamaño de la pista actual, arranca el prefetch (si earlyPrefetch). */
 const EARLY_PREFETCH_BYTES = 256 * 1024;
-const PARTIAL_WAIT_MS = 8_000;
-const PARTIAL_POLL_MS = 40;
+const PARTIAL_WAIT_MS = 30_000;
 
 /** Descargas en curso: videoId → { promise, abort, role }. */
 const inflight = new Map();
@@ -31,6 +29,41 @@ const inflight = new Map();
  * @type {Map<string, { acc: ReturnType<typeof createByteAccumulator>, expectedLength: number | null, contentType: string }>}
  */
 const assembling = new Map();
+/** Waiters por videoId despertados al llegar nuevos bytes o terminar la descarga. */
+/** @type {Map<string, Set<() => void>>} */
+const assemblingWaiters = new Map();
+
+function notifyAssembling(videoId) {
+  const waiters = assemblingWaiters.get(videoId);
+  if (!waiters || waiters.size === 0) return;
+  assemblingWaiters.delete(videoId);
+  for (const wake of waiters) wake();
+}
+
+function waitForAssemblyUpdate(videoId, maxMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const wake = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      const set = assemblingWaiters.get(videoId);
+      if (set) {
+        set.delete(wake);
+        if (set.size === 0) assemblingWaiters.delete(videoId);
+      }
+      resolve();
+    };
+    let set = assemblingWaiters.get(videoId);
+    if (!set) {
+      set = new Set();
+      assemblingWaiters.set(videoId, set);
+    }
+    set.add(wake);
+    timer = setTimeout(wake, Math.max(1, maxMs));
+  });
+}
 /** @type {Map<string, { start: number, end: number, buffer: Buffer }>} */
 const sectionCache = new Map();
 let sectionCacheBytes = 0;
@@ -143,12 +176,7 @@ async function serveFromDownload(videoId, localPath, req, res) {
 function streamUncached(videoId, req, res) {
   // Reutiliza descarga en curso (prefetch u otra petición) en vez de abrir un segundo fetch.
   if (assembling.has(videoId) || inflight.has(videoId)) {
-    const partial = assembling.get(videoId);
-    if (req.headers.range && partial) {
-      void serveRangeFromAssembling(videoId, partial, req, res);
-      return;
-    }
-    void serveFromAssemblingLive(videoId, req, res);
+    void serveFromAssembling(videoId, req, res);
     return;
   }
 
@@ -389,27 +417,45 @@ function serveFromCache({ buffer, contentType }, req, res) {
 /** Espera a que el acumulador tenga al menos `need` bytes o se complete la caché. */
 async function waitForAssembledBytes(videoId, need, timeoutMs = PARTIAL_WAIT_MS) {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  while (true) {
     if (audioCache.has(videoId)) return true;
     const entry = assembling.get(videoId);
-    if (!entry) return false;
-    if (entry.acc.length >= need) return true;
-    await sleep(PARTIAL_POLL_MS);
+    // Sin buffer pero inflight: el CDN todavía no respondió.
+    if (!entry && !inflight.has(videoId)) return false;
+    if (entry && entry.acc.length >= need) return true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await waitForAssemblyUpdate(videoId, remaining);
   }
-  return audioCache.has(videoId) || (assembling.get(videoId)?.acc.length ?? 0) >= need;
+}
+
+/** Posiciones pedidas por el header Range, o null si no viene. */
+function parseRange(req) {
+  const match = /bytes=(\d*)-(\d*)/.exec(req.headers.range || "");
+  if (!match) return null;
+  return {
+    start: match[1] ? parseInt(match[1], 10) : 0,
+    end: match[2] ? parseInt(match[2], 10) : null,
+  };
 }
 
 /**
- * Adjunta un GET completo a una descarga ya en curso (p. ej. prefetch → play).
+ * Adjunta un GET (completo o Range) a una descarga ya en curso (p. ej. prefetch → play).
  * Evita duplicar CDN/yt-dlp y sirve bytes a medida que llegan.
  */
-async function serveFromAssemblingLive(videoId, req, res) {
+async function serveFromAssembling(videoId, req, res) {
   let clientGone = false;
   res.on("close", () => {
-    if (!res.writableEnded) clientGone = true;
+    if (!res.writableEnded) {
+      clientGone = true;
+      notifyAssembling(videoId);
+    }
   });
 
-  const ready = await waitForAssembledBytes(videoId, 1, 30_000);
+  const pending = inflight.get(videoId);
+  if (pending) pending.role = "current";
+
+  const ready = await waitForAssembledBytes(videoId, 1);
   if (clientGone || res.writableEnded || res.destroyed) return;
 
   const cachedNow = audioCache.get(videoId);
@@ -419,54 +465,86 @@ async function serveFromAssemblingLive(videoId, req, res) {
     return;
   }
 
-  if (!ready || !assembling.has(videoId)) {
-    if (!inflight.has(videoId) && !assembling.has(videoId) && !audioCache.has(videoId)) {
-      streamAudioFresh(videoId, req, res);
-    }
+  const entry = assembling.get(videoId);
+  if (!ready || !entry) {
+    if (!inflight.has(videoId) && !entry) streamAudioFresh(videoId, req, res);
+    else res.destroy();
     return;
   }
 
-  const entry = assembling.get(videoId);
-  const pending = inflight.get(videoId);
-  if (pending) pending.role = "current";
+  const range = parseRange(req);
+  const total = entry.expectedLength;
+  const start = range?.start ?? 0;
 
-  res.status(200);
+  // Sin tamaño total (yt-dlp) no se puede responder un tramo: se espera la pista entera.
+  if (!total && start > 0) {
+    await waitForAssembledBytes(videoId, Number.MAX_SAFE_INTEGER, 120_000);
+    if (clientGone || res.destroyed) return;
+    const done = audioCache.get(videoId);
+    if (done) serveFromCache(done, req, res);
+    else res.destroy();
+    return;
+  }
+
+  if (total && start >= total) {
+    res.status(416);
+    res.setHeader("Content-Range", `bytes */${total}`);
+    res.end();
+    return;
+  }
+
+  const stop = total ? Math.min(total, (range?.end ?? total - 1) + 1) : Infinity;
+  res.status(range && total ? 206 : 200);
   res.setHeader("Content-Type", entry.contentType);
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Accept-Ranges", "bytes");
-  if (entry.expectedLength) res.setHeader("Content-Length", entry.expectedLength);
+  if (total) {
+    if (range) res.setHeader("Content-Range", `bytes ${start}-${stop - 1}/${total}`);
+    res.setHeader("Content-Length", stop - start);
+  }
 
-  let sent = 0;
+  let sent = start;
   while (!clientGone && !res.writableEnded && !res.destroyed) {
     const done = audioCache.get(videoId);
     if (done) {
-      if (done.buffer.length > sent) {
-        res.end(done.buffer.subarray(sent));
-      } else if (!res.writableEnded) {
-        res.end();
-      }
+      res.end(done.buffer.subarray(sent, Math.min(stop, done.buffer.length)));
       maybePrefetchNext();
       return;
     }
 
     const cur = assembling.get(videoId);
     if (!cur) {
-      if (!res.writableEnded) res.end();
+      // La descarga falló: cortar la conexión para que el audio no parezca completo.
+      res.destroy();
       return;
     }
 
-    if (cur.acc.length > sent) {
-      const slice = Buffer.from(cur.acc.view().subarray(sent));
-      sent += slice.length;
-      const ok = res.write(slice);
-      if (!ok) {
-        await new Promise((resolve) => res.once("drain", resolve));
+    const available = Math.min(stop, cur.acc.length);
+    if (available > sent) {
+      const slice = Buffer.from(cur.acc.view().subarray(sent, available));
+      sent = available;
+      if (sent >= stop) {
+        res.end(slice);
+        return;
       }
+      if (!res.write(slice)) await waitForDrain(res);
       continue;
     }
 
-    await sleep(PARTIAL_POLL_MS);
+    await waitForAssemblyUpdate(videoId, 5_000);
   }
+}
+
+function waitForDrain(res) {
+  return new Promise((resolve) => {
+    const done = () => {
+      res.off("drain", done);
+      res.off("close", done);
+      resolve();
+    };
+    res.on("drain", done);
+    res.on("close", done);
+  });
 }
 
 /** Continúa el arranque de stream cuando no hay assemble reutilizable. */
@@ -504,41 +582,6 @@ function streamAudioFresh(videoId, req, res) {
       res.status(500).json({ error: "No se pudo preparar el audio." });
     }
   });
-}
-
-async function serveRangeFromAssembling(videoId, partial, req, res) {
-  const match = /bytes=(\d*)-(\d*)/.exec(req.headers.range || "");
-  const start = match && match[1] ? parseInt(match[1], 10) : 0;
-  const requestedEnd = match && match[2] ? parseInt(match[2], 10) : null;
-
-  const need = (requestedEnd != null ? requestedEnd : start) + 1;
-  const ready = await waitForAssembledBytes(videoId, need);
-  const cached = audioCache.get(videoId);
-  if (cached) {
-    serveFromCache(cached, req, res);
-    return;
-  }
-
-  const entry = assembling.get(videoId) || partial;
-  if (!ready || !entry || entry.acc.length <= start) {
-    res.status(416);
-    res.setHeader("Content-Range", `bytes */${entry?.expectedLength ?? "*"}`);
-    res.end();
-    return;
-  }
-
-  const available = entry.acc.length;
-  const total = entry.expectedLength && entry.expectedLength >= available ? entry.expectedLength : available;
-  const end = Math.min(available - 1, requestedEnd != null ? requestedEnd : available - 1);
-  const view = entry.acc.view().subarray(start, end + 1);
-
-  res.status(206);
-  res.setHeader("Content-Type", entry.contentType);
-  res.setHeader("Accept-Ranges", "bytes");
-  res.setHeader("Cache-Control", "no-store");
-  res.setHeader("Content-Range", `bytes ${start}-${end}/${total}`);
-  res.setHeader("Content-Length", view.length);
-  res.end(Buffer.from(view));
 }
 
 /**
@@ -579,6 +622,7 @@ function cancelPrefetch(videoId) {
     if (inflight.get(videoId) === pending) inflight.delete(videoId);
   }
   assembling.delete(videoId);
+  notifyAssembling(videoId);
   audioCache.discardNext(videoId);
 }
 
@@ -643,18 +687,14 @@ async function prefetchFromDirect(videoId, entry) {
 
   let upstream;
   try {
-    upstream = await fetch(entry.url, {
-      headers: {
-        "User-Agent": USER_AGENT,
-        Referer: "https://www.youtube.com/",
-        Origin: "https://www.youtube.com",
-      },
+    upstream = await openCdnAudio(entry.url, {
       signal: controller.signal,
-      redirect: "follow",
+      refreshUrl: () => refreshDirectUrl(videoId),
     });
   } catch (err) {
     dropInflight();
     settle?.(false);
+    notifyAssembling(videoId);
     if (!isAbortError(err)) {
       console.error("Prefetch CDN falló:", err.message);
       urlCache.remove(videoId);
@@ -662,44 +702,57 @@ async function prefetchFromDirect(videoId, entry) {
     return false;
   }
 
-  if (upstream.status !== 200 || !upstream.body) {
-    upstream.body?.cancel?.().catch(() => {});
+  if (!upstream) {
     dropInflight();
     settle?.(false);
+    notifyAssembling(videoId);
     urlCache.remove(videoId);
     return false;
   }
 
-  const contentType = normalizeAudioContentType(upstream.headers.get("content-type")) || entry.contentType;
-  const expectedLength = parseContentLength(upstream.headers.get("content-length"));
+  const contentType = normalizeAudioContentType(upstream.contentType) || entry.contentType;
+  const { expectedLength } = upstream;
   const acc = createByteAccumulator(expectedLength || undefined);
   const assembly = { acc, expectedLength, contentType };
   assembling.set(videoId, assembly);
 
+  let completed = false;
   try {
-    for await (const chunk of Readable.fromWeb(upstream.body)) {
+    for await (const chunk of upstream.chunks) {
       if (!prefetchTargetIds.includes(videoId) && audioCache.getCurrentId() !== videoId) {
         controller.abort();
         break;
       }
       acc.push(chunk);
+      notifyAssembling(videoId);
     }
+    completed = !controller.signal.aborted;
   } catch (err) {
     if (!isAbortError(err)) {
       console.error("Error en prefetch de audio:", err.message);
+      urlCache.remove(videoId);
     }
   }
 
   dropInflight();
   if (assembling.get(videoId) === assembly) assembling.delete(videoId);
-  if (acc.length > 0 && (prefetchTargetIds.includes(videoId) || audioCache.getCurrentId() === videoId)) {
+  if (completed && acc.length > 0 && (prefetchTargetIds.includes(videoId) || audioCache.getCurrentId() === videoId)) {
     const role = audioCache.getCurrentId() === videoId ? "current" : "next";
     audioCache.set(videoId, acc.take(), contentType, role);
+    notifyAssembling(videoId);
     settle?.(true);
     return true;
   }
+  notifyAssembling(videoId);
   settle?.(false);
   return false;
+}
+
+/** Descarta la URL vencida y resuelve una nueva. */
+async function refreshDirectUrl(videoId) {
+  urlCache.remove(videoId);
+  const entry = await directUrlService.resolveUrl(videoId);
+  return entry?.url;
 }
 
 function prefetchFromYtDlp(videoId) {
@@ -734,11 +787,15 @@ function prefetchFromYtDlp(videoId) {
       },
     });
 
-    proc.stdout.on("data", (chunk) => acc.push(chunk));
+    proc.stdout.on("data", (chunk) => {
+      acc.push(chunk);
+      notifyAssembling(videoId);
+    });
     proc.on("error", () => {
       const current = inflight.get(videoId);
       if (current && current.promise === donePromise) inflight.delete(videoId);
       if (assembling.get(videoId) === assembly) assembling.delete(videoId);
+      notifyAssembling(videoId);
       settle?.(false);
       resolve(false);
     });
@@ -750,10 +807,12 @@ function prefetchFromYtDlp(videoId) {
       if (code === 0 && acc.length > 0 && (prefetchTargetIds.includes(videoId) || audioCache.getCurrentId() === videoId)) {
         const role = audioCache.getCurrentId() === videoId ? "current" : "next";
         audioCache.set(videoId, acc.take(), CONTENT_TYPE, role);
+        notifyAssembling(videoId);
         settle?.(true);
         resolve(true);
         return;
       }
+      notifyAssembling(videoId);
       settle?.(false);
       resolve(false);
     });
@@ -794,62 +853,80 @@ async function proxyDirect(videoId, entry, req, res, role = "current") {
 
   let upstream;
   try {
-    upstream = await fetch(entry.url, {
-      headers: {
-        "User-Agent": USER_AGENT,
-        Referer: "https://www.youtube.com/",
-        Origin: "https://www.youtube.com",
-      },
+    upstream = await openCdnAudio(entry.url, {
       signal: controller.signal,
-      redirect: "follow",
+      refreshUrl: () => refreshDirectUrl(videoId),
     });
   } catch (err) {
     dropInflight();
     settle?.(false);
+    notifyAssembling(videoId);
     if (clientAborted || isAbortError(err)) return "aborted";
     console.error("No se pudo conectar al CDN:", err.message);
     urlCache.remove(videoId);
     return "fallback";
   }
 
-  if (upstream.status !== 200 || !upstream.body) {
-    upstream.body?.cancel?.().catch(() => {});
+  if (!upstream) {
     dropInflight();
     settle?.(false);
+    notifyAssembling(videoId);
     if (!clientAborted) urlCache.remove(videoId);
     return clientAborted ? "aborted" : "fallback";
   }
 
-  const contentType = normalizeAudioContentType(upstream.headers.get("content-type")) || entry.contentType;
-  const expectedLength = parseContentLength(upstream.headers.get("content-length"));
+  const contentType = normalizeAudioContentType(upstream.contentType) || entry.contentType;
+  const { expectedLength } = upstream;
   const acc = createByteAccumulator(expectedLength || undefined);
   assembling.set(videoId, { acc, expectedLength, contentType });
 
-  res.status(200);
+  // Range a mitad de pista (el reproductor retoma): se baja todo, se envía desde `start`.
+  const start = expectedLength ? (parseRange(req)?.start ?? 0) : 0;
+  if (start > 0 && start >= expectedLength) {
+    controller.abort();
+    dropInflight();
+    assembling.delete(videoId);
+    settle?.(false);
+    notifyAssembling(videoId);
+    res.status(416);
+    res.setHeader("Content-Range", `bytes */${expectedLength}`);
+    res.end();
+    return "done";
+  }
+
+  res.status(start > 0 ? 206 : 200);
   res.setHeader("Content-Type", contentType);
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Accept-Ranges", "bytes");
-  if (expectedLength) res.setHeader("Content-Length", expectedLength);
+  if (start > 0) {
+    res.setHeader("Content-Range", `bytes ${start}-${expectedLength - 1}/${expectedLength}`);
+  }
+  if (expectedLength) res.setHeader("Content-Length", expectedLength - start);
 
   let earlyPrefetchArmed = false;
   const collect = new Transform({
     transform(chunk, _encoding, callback) {
       acc.push(chunk);
+      notifyAssembling(videoId);
       if (!earlyPrefetchArmed && acc.length >= EARLY_PREFETCH_BYTES) {
         earlyPrefetchArmed = true;
         if (getLimits().earlyPrefetch) maybePrefetchNext();
       }
-      callback(null, chunk);
+      const skip = Math.max(0, start - (acc.length - chunk.length));
+      if (skip >= chunk.length) callback();
+      else callback(null, chunk.subarray(skip));
     },
   });
 
   let completed = false;
   try {
-    await pipeline(Readable.fromWeb(upstream.body), collect, res);
+    await pipeline(Readable.from(upstream.chunks), collect, res);
     completed = !clientAborted;
   } catch (err) {
-    if (!clientAborted && !isAbortError(err) && err?.code !== "ERR_STREAM_PREMATURE_CLOSE") {
+    // Premature close / abort = el reproductor se fue; lo demás es fallo del CDN.
+    if (!isAbortError(err) && err?.code !== "ERR_STREAM_PREMATURE_CLOSE") {
       console.error("Error reenviando el audio:", err.message);
+      urlCache.remove(videoId);
     }
   }
 
@@ -857,10 +934,12 @@ async function proxyDirect(videoId, entry, req, res, role = "current") {
   assembling.delete(videoId);
   if (completed && acc.length > 0 && res.writableEnded) {
     audioCache.set(videoId, acc.take(), contentType, role);
+    notifyAssembling(videoId);
     settle?.(true);
     return "done";
   }
 
+  notifyAssembling(videoId);
   settle?.(false);
   if (!clientAborted && !res.headersSent && acc.length === 0) {
     urlCache.remove(videoId);
@@ -896,7 +975,7 @@ function streamFromYtDlp(videoId, res, role = "current", onCached) {
 
   let stderrBuf = "";
   proc.stderr.on("data", (chunk) => {
-    stderrBuf += chunk.toString();
+    stderrBuf = (stderrBuf + chunk.toString()).slice(-2_000);
   });
 
   const acc = createByteAccumulator();
@@ -924,12 +1003,13 @@ function streamFromYtDlp(videoId, res, role = "current", onCached) {
 
   proc.stdout.on("data", (chunk) => {
     acc.push(chunk);
+    notifyAssembling(videoId);
     if (!earlyPrefetchArmed && acc.length >= EARLY_PREFETCH_BYTES) {
       earlyPrefetchArmed = true;
       if (getLimits().earlyPrefetch) maybePrefetchNext();
     }
   });
-  proc.stdout.pipe(res);
+  proc.stdout.pipe(res, { end: false });
 
   proc.on("error", (err) => {
     clientAborted = true;
@@ -955,18 +1035,24 @@ function streamFromYtDlp(videoId, res, role = "current", onCached) {
           error: "yt-dlp falló al extraer el audio.",
           detail: stderrBuf.slice(-500),
         });
+      } else if (!res.writableEnded) {
+        res.destroy();
       }
+      notifyAssembling(videoId);
       settle?.(false);
       return;
     }
 
+    if (!res.writableEnded) res.end();
     if (acc.length > 0) {
       audioCache.set(videoId, acc.take(), CONTENT_TYPE, role);
+      notifyAssembling(videoId);
       settle?.(true);
       onCached?.();
       return;
     }
 
+    notifyAssembling(videoId);
     settle?.(false);
   });
 
@@ -995,16 +1081,6 @@ function abortInflightExcept(videoId, { keepPrefetch = [] } = {}) {
   }
 }
 
-function parseContentLength(value) {
-  if (!value) return null;
-  const n = Number.parseInt(value, 10);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function isAbortError(err) {
   return err?.name === "AbortError" || err?.code === "ABORT_ERR";
 }
@@ -1019,5 +1095,9 @@ export function abortAllStreams() {
   }
   inflight.clear();
   assembling.clear();
+  for (const waiters of assemblingWaiters.values()) {
+    for (const wake of waiters) wake();
+  }
+  assemblingWaiters.clear();
   directUrlService.abortAll();
 }

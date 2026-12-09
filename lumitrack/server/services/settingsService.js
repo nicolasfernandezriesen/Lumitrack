@@ -23,6 +23,10 @@ export const SETTINGS_SCHEMA = {
   fftSize: { type: "number", default: 4096, min: 32, max: 32768 },
   analyserSmoothing: { type: "number", default: 0.75, min: 0, max: 1 },
   visualFx: { type: "string", oneOf: ["full", "reduced", "minimal"], default: "full" },
+  // Brillo de las barras: "full" = sombra difusa por barra, "low" = sprite pre-desenfocado (barato en GPU)
+  barGlow: { type: "string", oneOf: ["full", "low"], default: "full" },
+  // Desenfoque del fondo de paneles y modales (false = fondo semitransparente liso)
+  backdropBlur: { type: "boolean", default: true },
   queueHistory: { type: "number", default: 15, min: 0, max: 100 },
   queueUpcoming: { type: "number", default: 30, min: 1, max: 100 },
   audioCacheHistory: { type: "number", default: 4, min: 0, max: 20 },

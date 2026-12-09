@@ -112,8 +112,10 @@ export async function getCachedTrackSection(videoId, seconds) {
 }
 
 /** Espera la caché del servidor mientras suena la descarga. */
-export async function waitUntilTrackCached(videoId) {
-  const res = await fetch(`/api/cached/${encodeURIComponent(videoId)}/wait`);
+export async function waitUntilTrackCached(videoId, { signal } = {}) {
+  const res = await fetch(`/api/cached/${encodeURIComponent(videoId)}/wait`, {
+    signal,
+  });
   if (!res.ok) return false;
   const data = await res.json();
   return !!data.cached;

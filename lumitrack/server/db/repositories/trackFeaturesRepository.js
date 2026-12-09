@@ -1,10 +1,10 @@
-import { getDb } from "../connection.js";
+import { getDb, prepareCached } from "../connection.js";
 
 /** @param {string} videoId */
 export function getByVideoId(videoId) {
-  return getDb()
-    .prepare("SELECT * FROM track_features WHERE video_id = ?")
-    .get(videoId);
+  return prepareCached("SELECT * FROM track_features WHERE video_id = ?").get(
+    videoId,
+  );
 }
 
 /** @param {string[]} videoIds */
@@ -29,9 +29,8 @@ export function getMany(videoIds) {
 /** Marca pending si no existe o si falló antes (permite reintento). */
 export function markPending(videoId) {
   const now = Date.now();
-  getDb()
-    .prepare(
-      `INSERT INTO track_features (
+  prepareCached(
+    `INSERT INTO track_features (
          video_id, bpm, energy, bass, mids, treble, lufs_i,
          status, error, analyzed_at
        ) VALUES (?, NULL, NULL, NULL, NULL, NULL, NULL, 'pending', NULL, ?)
@@ -48,8 +47,7 @@ export function markPending(videoId) {
            WHEN track_features.status = 'ready' THEN track_features.analyzed_at
            ELSE excluded.analyzed_at
          END`,
-    )
-    .run(videoId, now);
+  ).run(videoId, now);
 }
 
 /**
@@ -65,9 +63,8 @@ export function markPending(videoId) {
  */
 export function markReady(features) {
   const now = Date.now();
-  getDb()
-    .prepare(
-      `INSERT INTO track_features (
+  prepareCached(
+    `INSERT INTO track_features (
          video_id, bpm, energy, bass, mids, treble, lufs_i,
          status, error, analyzed_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?)
@@ -81,25 +78,23 @@ export function markReady(features) {
          status = 'ready',
          error = NULL,
          analyzed_at = excluded.analyzed_at`,
-    )
-    .run(
-      features.videoId,
-      features.bpm ?? null,
-      features.energy ?? null,
-      features.bass ?? null,
-      features.mids ?? null,
-      features.treble ?? null,
-      features.lufsI ?? null,
-      now,
-    );
+  ).run(
+    features.videoId,
+    features.bpm ?? null,
+    features.energy ?? null,
+    features.bass ?? null,
+    features.mids ?? null,
+    features.treble ?? null,
+    features.lufsI ?? null,
+    now,
+  );
 }
 
 /** @param {string} videoId @param {string} message */
 export function markError(videoId, message) {
   const now = Date.now();
-  getDb()
-    .prepare(
-      `INSERT INTO track_features (
+  prepareCached(
+    `INSERT INTO track_features (
          video_id, bpm, energy, bass, mids, treble, lufs_i,
          status, error, analyzed_at
        ) VALUES (?, NULL, NULL, NULL, NULL, NULL, NULL, 'error', ?, ?)
@@ -107,8 +102,7 @@ export function markError(videoId, message) {
          status = 'error',
          error = excluded.error,
          analyzed_at = excluded.analyzed_at`,
-    )
-    .run(videoId, String(message || "analysis failed").slice(0, 500), now);
+  ).run(videoId, String(message || "analysis failed").slice(0, 500), now);
 }
 
 /**
@@ -116,16 +110,14 @@ export function markError(videoId, message) {
  * @param {number} [limitEvents]
  */
 export function getUserFeatureProfile(limitEvents = 80) {
-  const rows = getDb()
-    .prepare(
-      `SELECT tf.bpm, tf.energy, tf.bass, tf.mids, tf.treble, tf.lufs_i
+  const rows = prepareCached(
+    `SELECT tf.bpm, tf.energy, tf.bass, tf.mids, tf.treble, tf.lufs_i
        FROM play_events pe
        JOIN track_features tf ON tf.video_id = pe.video_id
        WHERE pe.signal = 'positive' AND tf.status = 'ready'
        ORDER BY pe.started_at DESC
        LIMIT ?`,
-    )
-    .all(Math.max(1, Math.min(500, limitEvents)));
+  ).all(Math.max(1, Math.min(500, limitEvents)));
 
   if (!rows.length) return null;
 

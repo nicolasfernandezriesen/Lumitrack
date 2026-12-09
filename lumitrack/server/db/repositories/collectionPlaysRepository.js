@@ -1,4 +1,4 @@
-import { getDb } from "../connection.js";
+import { prepareCached } from "../connection.js";
 
 export const COLLECTION_TYPES = Object.freeze(["playlist", "album"]);
 
@@ -14,20 +14,18 @@ export const COLLECTION_TYPES = Object.freeze(["playlist", "album"]);
  */
 export function insert(play) {
   const now = Date.now();
-  getDb()
-    .prepare(
-      `INSERT INTO collection_plays (
+  prepareCached(
+    `INSERT INTO collection_plays (
          type, collection_id, title, creator, thumbnail_url, played_at
        ) VALUES (?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      play.type,
-      play.collectionId,
-      play.title,
-      play.creator ?? null,
-      play.thumbnailUrl ?? null,
-      now,
-    );
+  ).run(
+    play.type,
+    play.collectionId,
+    play.title,
+    play.creator ?? null,
+    play.thumbnailUrl ?? null,
+    now,
+  );
 }
 
 /**
@@ -36,11 +34,10 @@ export function insert(play) {
  * @param {number} [limit]
  */
 export function getTop(type, limit = 5) {
-  return getDb()
-    .prepare(
-      // title/creator/thumbnail: el último valor no nulo (una reproducción
-      // desde el detalle puede venir sin portada y no debe borrar la anterior).
-      `SELECT c.collection_id,
+  return prepareCached(
+    // title/creator/thumbnail: el último valor no nulo (una reproducción
+    // desde el detalle puede venir sin portada y no debe borrar la anterior).
+    `SELECT c.collection_id,
               COUNT(*) AS plays,
               MAX(c.played_at) AS last_played,
               (SELECT title FROM collection_plays t
@@ -59,6 +56,5 @@ export function getTop(type, limit = 5) {
        GROUP BY c.collection_id
        ORDER BY plays DESC, last_played DESC
        LIMIT ?`,
-    )
-    .all(type, Math.max(1, Math.min(50, limit)));
+  ).all(type, Math.max(1, Math.min(50, limit)));
 }

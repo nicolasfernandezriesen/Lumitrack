@@ -1,0 +1,36 @@
+/* "Desenfoque del fondo" desactivado: sin backdrop-filter y con fondo semitransparente liso. */
+:root[data-blur="off"] .panel-action {
+  backdrop-filter: none;
+  background: rgba(18, 18, 22, 0.9);
+}
+
+:root[data-blur="off"] #settings-panel.top-panel,
+:root[data-blur="off"] .top-panel,
+:root[data-blur="off"] .search-context-menu {
+  backdrop-filter: none;
+  background: rgba(18, 18, 22, 0.92);
+}
+
+:root[data-blur="off"] .playlist-context-menu {
+  backdrop-filter: none;
+  background: rgba(18, 18, 22, 0.98);
+}
+
+:root[data-blur="off"] .volume-popover {
+  backdrop-filter: none;
+  background: rgba(20, 20, 25, 0.97);
+}
+
+:root[data-blur="off"] .quick-access-overlay,
+:root[data-blur="off"] .playlist-detail-overlay {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: rgba(4, 4, 8, 0.86);
+}
+
+:root[data-blur="off"] .confirm-overlay,
+:root[data-blur="off"] .updater-overlay {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: rgba(4, 4, 8, 0.84);
+}

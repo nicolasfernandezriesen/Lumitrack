@@ -145,8 +145,8 @@ export function usePlayback({ getVisualizer, onVisualFrame }) {
     };
 
     try {
-      await audioEngine.play(track.videoId, (levels) => {
-        visualizer?.setLevels?.(levels);
+      await audioEngine.play(track.videoId, (levels, opts) => {
+        visualizer?.setLevels?.(levels, opts);
         onVisualFrame?.();
       });
     } catch (err) {

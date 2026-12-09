@@ -210,7 +210,7 @@ export function createPlaylistController() {
       refreshPlaylistUpcoming();
       refillToken += 1;
       emit({ urgent: true });
-      await refillUpcoming(selected);
+      void refillUpcoming(selected);
       return snapshot();
     }
 
@@ -240,7 +240,7 @@ export function createPlaylistController() {
     rememberPlayed(selected);
     refreshPlaylistUpcoming();
     emit({ urgent: true });
-    await refillUpcoming(selected);
+    void refillUpcoming(selected);
     return snapshot();
   }
 

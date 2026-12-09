@@ -205,13 +205,18 @@ export function rankCandidates(
   };
 
   try {
-    const split = playEventsRepo.getShortAndLongAffinity({
+    const ctx = playEventsRepo.getRecommendationContext({
       shortLimit: 25,
       longLimit: 400,
+      explorationLimit: EXPLORATION_DEFAULTS.recentWindow,
     });
-    shortAffinity = split.short;
-    longAffinity = split.long;
-    exploration = getExplorationStatus();
+    shortAffinity = ctx.short;
+    longAffinity = ctx.long;
+    const metrics = computeExplorationMetrics(ctx.explorationEvents);
+    exploration = {
+      metrics,
+      params: explorationParamsFromMetrics(metrics),
+    };
   } catch (err) {
     console.warn("Preferencias/exploración no disponibles:", err.message || err);
   }
